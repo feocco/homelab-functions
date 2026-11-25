@@ -690,6 +690,7 @@ async def relay_event(
     forwarder: Any,
     transcriber: Any | None,
     catchup: Any | None = None,
+    on_transcript: Any | None = None,
 ) -> dict[str, Any]:
     """Archive, transcribe, and forward one ring event.
 
@@ -755,6 +756,8 @@ async def relay_event(
             transcribed = await active.transcribe(audio or b"", filename=filename, content_type=content_type)
             transcript_text = transcribed.text
             duration = transcribed.duration_seconds
+            if on_transcript is not None and transcript_text:
+                await on_transcript()
             if clip is not None:
                 archive.set_transcript(clip, transcript_text, "xai-stt")
             if not transcript_text:
