@@ -6,7 +6,8 @@ description: >-
   get_service_catalog, get_smoke_signal_targets, submit_feedback,
   list_feedback, get_feedback, record_feedback_action, record_workflow_report,
   list_workflow_reports, get_workflow_report, post_pr_review,
-  post_status_update, and send_catchup. For Home Assistant state,
+  post_status_update, send_catchup, report_credit, and get_credit_status.
+  For Home Assistant state,
   events, and service calls, use homelab.HomeAssistantWebSocketClient.
 ---
 
@@ -76,7 +77,6 @@ Use `list_workflow_reports` to read recent workflow reports. Filter with `workfl
 
 Use `get_workflow_report` when you already have a report id and need that one record.
 
-
 ## Post a pull request review
 
 Use `post_pr_review` to post one GitHub pull request review as the configured GitHub App. Pass `repo` as `owner/name`, the pull request number, the head `commit_sha`, a review `body`, and optional inline `comments` (`path`, `line`, optional `side`, and `body`; the body may include suggestion blocks). The server holds the app private key, mints an installation token, and always posts `event=COMMENT`. It cannot approve or request changes. Repositories not on `SECOND_EYE_REPO_ALLOWLIST` are rejected. Pull requests whose author login ends in `[bot]` are rejected. If `SECOND_EYE_APP_ID` or `SECOND_EYE_APP_PRIVATE_KEY` is unset, the call returns 503. Those are process environment names; this service does not read a `HOMELAB_FUNCTIONS__` prefix. The key and tokens are never logged.
@@ -87,6 +87,14 @@ Use `post_status_update` to store bot's latest status for Joe, for the ring catc
 ## Send a catch-up
 
 Use `send_catchup` to speak the latest status with Grok and notify Joe. Tapping the notification opens `/listen/{token}`, which needs an Authentik sign-in (Caddy forward auth, homelab-owners only) and a random 192-bit link that expires after 7 days. The broker never returns that link, and the notification ledger stores it redacted. Pass `test: true` to title it as a test. Saying "catch me up" on the personal ring gesture does the same thing.
+
+## Report a credit observation
+
+Use `report_credit` when a service sees an error, a success, or a balance from xAI, X, OpenAI, or Cursor. Pass the provider, the service name, and the kind. Include the HTTP status and a redacted body for errors. The broker classifies credit outages, remembers one state per provider, and alerts Joe once per change. These actions only detect and alert. They do not buy credits.
+
+## Read credit status
+
+Use `get_credit_status` to read the stored state of xAI, X, OpenAI, and Cursor.
 
 ## Pebble ring relay
 

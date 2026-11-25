@@ -34,6 +34,7 @@ TIMESTAMP = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$"
 
 STRING = {"type": "string"}
 INTEGER = {"type": "integer"}
+NUMBER = {"type": "number"}
 OBJECT = {"type": "object"}
 BOOLEAN = {"type": "boolean"}
 FEEDBACK_KIND = {"type": "string", "enum": ["notification", "ui", "voice"]}
@@ -51,6 +52,8 @@ REVIEW_COMMENTS = {
         },
     },
 }
+CREDIT_PROVIDER = {"type": "string", "enum": ["xai", "x", "openai", "cursor"]}
+CREDIT_KIND = {"type": "string", "enum": ["error", "success", "balance"]}
 BUTTONS = {
     "type": "array",
     "maxItems": 3,
@@ -386,6 +389,39 @@ CONTRACTS = (
         ),
         "body_component": "CatchupRequest",
     },
+    {
+        "operation_id": "report_credit",
+        "method": "POST",
+        "path": "/v1/credits/report",
+        "summary": "Report a provider credit observation",
+        "description": (
+            "Record an error, success, or balance observation and alert Joe "
+            "when the provider credit state changes."
+        ),
+        "domain": "Credits",
+        "parameters": (
+            {"name": "provider", "location": "body", "required": True, "schema": CREDIT_PROVIDER},
+            {"name": "service", "location": "body", "required": True, "schema": STRING},
+            {"name": "kind", "location": "body", "required": True, "schema": CREDIT_KIND},
+            {"name": "status", "location": "body", "required": False, "schema": INTEGER},
+            {"name": "body", "location": "body", "required": False, "schema": STRING},
+            {"name": "balance_usd", "location": "body", "required": False, "schema": NUMBER},
+            {"name": "daily_burn_usd", "location": "body", "required": False, "schema": NUMBER},
+            {"name": "observed_at", "location": "body", "required": False, "schema": STRING},
+        ),
+        "errors": NOTIFY_ERRORS,
+        "body_component": "CreditReportRequest",
+    },
+    {
+        "operation_id": "get_credit_status",
+        "method": "GET",
+        "path": "/v1/credits/status",
+        "summary": "Return credit state for each provider",
+        "description": "Return the stored credit state of xAI, X, OpenAI, and Cursor.",
+        "domain": "Credits",
+        "parameters": (),
+        "errors": (UNAUTHORIZED,),
+    },
 )
 
 EXPECTED_IDS = (
@@ -405,6 +441,8 @@ EXPECTED_IDS = (
     "post_pr_review",
     "post_status_update",
     "send_catchup",
+    "report_credit",
+    "get_credit_status",
 )
 EXPECTED_ROUTES = (
     ("POST", "/v1/notify/joe"),
@@ -423,6 +461,8 @@ EXPECTED_ROUTES = (
     ("POST", "/v1/github/pr-review"),
     ("POST", "/v1/status/joe"),
     ("POST", "/v1/catchup/joe"),
+    ("POST", "/v1/credits/report"),
+    ("GET", "/v1/credits/status"),
     ("POST", "/v1/pebble"),
 )
 
@@ -433,6 +473,7 @@ PUBLIC_EXPORTS = [
     "HomelabFunctionsClient",
     "HomelabFunctionsError",
     "NotificationActionRouter",
+    "get_credit_status",
     "get_feedback",
     "get_service_catalog",
     "get_smoke_signal_targets",
@@ -447,6 +488,7 @@ PUBLIC_EXPORTS = [
     "record_feedback_action",
     "record_notification_action",
     "record_workflow_report",
+    "report_credit",
     "send_catchup",
     "submit_feedback",
     "workflow_report_button",
@@ -1190,6 +1232,42 @@ class ClientHelperTests(unittest.TestCase):
                     "url": "https://example.test/pull/1",
                     "note": "Opened a reader fix.",
                 },
+            ),
+            (
+                lambda: homelab.report_credit(
+                    "xai",
+                    "pirate-radio",
+                    "error",
+                    status=403,
+                    body="used all available credits",
+                    balance_usd=0,
+                    daily_burn_usd=1.6,
+                    observed_at="2026-11-20T15:04:00+00:00",
+                    service_url=base,
+                    token=token,
+                ),
+                {"marker": "report_credit"},
+                "POST",
+                "/v1/credits/report",
+                {},
+                {
+                    "provider": "xai",
+                    "service": "pirate-radio",
+                    "kind": "error",
+                    "status": 403,
+                    "body": "used all available credits",
+                    "balance_usd": 0,
+                    "daily_burn_usd": 1.6,
+                    "observed_at": "2026-11-20T15:04:00+00:00",
+                },
+            ),
+            (
+                lambda: homelab.get_credit_status(service_url=base, token=token),
+                {"marker": "get_credit_status"},
+                "GET",
+                "/v1/credits/status",
+                {},
+                None,
             ),
         ]
         seen = set()
@@ -1991,6 +2069,48 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(len(self.github.calls), 2)
         self.assertNotIn(TOKEN, json.dumps(mcp_review))
 
+    def test_credit_report_and_status_round_trip(self):
+        status = self.api.get_credit_status()
+        self.assertEqual(
+            [item["provider"] for item in status["providers"]],
+            ["xai", "x", "openai", "cursor"],
+        )
+        self.assertEqual(status["providers"][0]["state"], "ok")
+        listed_error, listed = self.call_tool("get_credit_status", {})
+        self.assertFalse(listed_error)
+        self.assertEqual(listed["providers"][1]["provider"], "x")
+
+        reported = self.api.report_credit(
+            "xai",
+            "pirate-radio",
+            "error",
+            status=403,
+            body="used all available credits",
+        )
+        self.assertEqual(reported["state"], "out")
+        self.assertTrue(reported["pushed"])
+        self.assertEqual(self.fake.calls[-1]["notify_service"], JOE_SERVICE)
+        self.assertEqual(self.fake.calls[-1]["service_data"]["data"]["group"], "api-credits")
+        self.assertEqual(self.fake.calls[-1]["service_data"]["data"]["tag"], "api-credits-xai")
+        self.assertEqual(
+            self.fake.calls[-1]["service_data"]["data"]["actions"],
+            [{"title": "Open billing", "action": "URI", "uri": "https://console.x.ai"}],
+        )
+
+        mcp_error, mcp_body = self.call_tool(
+            "report_credit",
+            {
+                "provider": "cursor",
+                "service": "cursor-agent",
+                "kind": "error",
+                "body": "usage_limit",
+            },
+        )
+        self.assertFalse(mcp_error)
+        self.assertEqual(mcp_body["state"], "out")
+        self.assertEqual(mcp_body["push_kind"], "out")
+        self.assertEqual(self.fake.calls[-1]["service_data"]["data"]["tag"], "api-credits-cursor")
+
 
 EXPECTED_CALLERS = (
     {
@@ -2043,6 +2163,33 @@ EXPECTED_CALLERS = (
         "helpers": (),
         "groups": (),
         "tags": (),
+        "prefixes": (),
+    },
+    {
+        "slug": "pirate-radio",
+        "label": "`pirate-radio`",
+        "uses": (("report_credit", ""),),
+        "helpers": (),
+        "groups": (),
+        "tags": (),
+        "prefixes": (),
+    },
+    {
+        "slug": "homelab-monitor",
+        "label": "`homelab-monitor`",
+        "uses": (("report_credit", ""), ("get_credit_status", "")),
+        "helpers": (),
+        "groups": (),
+        "tags": (),
+        "prefixes": (),
+    },
+    {
+        "slug": "credit-watch",
+        "label": "`credit-watch`",
+        "uses": (("notify_joe", ""),),
+        "helpers": (),
+        "groups": ("api-credits",),
+        "tags": ("api-credits-*",),
         "prefixes": (),
     },
 )

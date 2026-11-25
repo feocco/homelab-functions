@@ -59,6 +59,7 @@ DOMAIN_SUMMARIES = {
         "Post a COMMENT review as the configured GitHub App. The server holds the app "
         "private key and never approves or requests changes."
     ),
+    "Credits": "Report provider credit observations and alert Joe when a provider runs out.",
 }
 
 EXAMPLE_VALUES: Mapping[str, Any] = {
@@ -97,10 +98,16 @@ EXAMPLE_VALUES: Mapping[str, Any] = {
     "repo": "feocco/homelab-functions",
     "pr": 29,
     "commit_sha": "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
+    "provider": "xai",
+    "status": 403,
+    "balance_usd": 3.4,
+    "daily_burn_usd": 1.6,
+    "observed_at": "2026-11-20T15:04:00+00:00",
 }
 _FALLBACK_BY_TYPE: Mapping[str, Any] = {
     "string": "example",
     "integer": 1,
+    "number": 1.5,
     "object": {},
     "array": [],
     "boolean": True,
@@ -118,6 +125,12 @@ def example_arguments(operation: AccessOperation) -> dict[str, Any]:
             arguments[parameter.name] = "https://example.test/pull/1"
         elif operation.operation_id == "post_pr_review" and parameter.name == "body":
             arguments[parameter.name] = "No issues found."
+        elif operation.operation_id == "report_credit" and parameter.name == "service":
+            arguments[parameter.name] = "pirate-radio"
+        elif operation.operation_id == "report_credit" and parameter.name == "kind":
+            arguments[parameter.name] = "error"
+        elif operation.operation_id == "report_credit" and parameter.name == "body":
+            arguments[parameter.name] = "used all available credits"
         elif operation.operation_id == "post_pr_review" and parameter.name == "comments":
             arguments[parameter.name] = [
                 {
