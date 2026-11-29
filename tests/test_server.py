@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from typing import cast
 
 from aiohttp.test_utils import AioHTTPTestCase
+from homelab.feedback import feedback_button
 from homelab.server import (
     Config,
     HomeAssistantClient,
@@ -321,7 +322,12 @@ class AppTests(AioHTTPTestCase):
             {
                 "title": "Title",
                 "message": "Body",
-                "data": {"ttl": 0, "priority": "high", "tag": "test"},
+                "data": {
+                    "ttl": 0,
+                    "priority": "high",
+                    "tag": "test",
+                    "actions": [feedback_button(payload["notification_id"])],
+                },
             },
         )
         self.assertEqual(self.fake_ha.notify_service, "notify.mobile_app_pixel")
@@ -343,7 +349,12 @@ class AppTests(AioHTTPTestCase):
             {
                 "title": "Dinner plan",
                 "message": "Please review.",
-                "data": {"ttl": 0, "priority": "high", "group": "mealie-planner"},
+                "data": {
+                    "ttl": 0,
+                    "priority": "high",
+                    "group": "mealie-planner",
+                    "actions": [feedback_button(payload["notification_id"])],
+                },
             },
         )
 

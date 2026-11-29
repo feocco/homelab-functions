@@ -55,7 +55,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(request.headers["Authorization"], "Bearer secret")
         self.assertEqual(
             json.loads(request.data.decode("utf-8")),
-            {"title": "Title", "message": "Body", "tag": "tag"},
+            {"title": "Title", "message": "Body", "tag": "tag", "feedback": True},
         )
 
     @patch("homelab.client.urlopen")
@@ -75,7 +75,12 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(request.full_url, "http://homelab-functions:8080/v1/notify/jess")
         self.assertEqual(
             json.loads(request.data.decode("utf-8")),
-            {"title": "Dinner plan", "message": "Please review.", "group": "mealie-planner"},
+            {
+                "title": "Dinner plan",
+                "message": "Please review.",
+                "group": "mealie-planner",
+                "feedback": True,
+            },
         )
 
     @patch("homelab.client.urlopen")

@@ -47,6 +47,10 @@ DOMAIN_SUMMARIES = {
     "Workflow reports": (
         "Durable “please investigate” records submitted from a notification’s Report button."
     ),
+    "Feedback": (
+        "Free-text feedback from a notification reply, a tailnet page, or a voice client, "
+        "with webhook delivery and triage actions."
+    ),
 }
 
 EXAMPLE_VALUES: Mapping[str, Any] = {
@@ -66,12 +70,28 @@ EXAMPLE_VALUES: Mapping[str, Any] = {
     "notification_id": 42,
     "workflow": "cat-food-monitor",
     "report_id": 123,
+    "feedback": True,
+    "text": "The narration skipped a paragraph.",
+    "kind": "ui",
+    "service": "reader",
+    "surface": "article",
+    "page": "https://reader.home.feocco.com/article/9",
+    "route": "/article/9",
+    "item_id": "article-9",
+    "app_version": "1.4.0",
+    "app_commit": "abc1234",
+    "user_agent": "Mozilla/5.0",
+    "attachment_ref": "library:article-9",
+    "idempotency_key": "reader-article-9",
+    "feedback_id": 7,
+    "note": "Opened a reader fix.",
 }
 _FALLBACK_BY_TYPE: Mapping[str, Any] = {
     "string": "example",
     "integer": 1,
     "object": {},
     "array": [],
+    "boolean": True,
 }
 
 
@@ -80,7 +100,11 @@ def example_arguments(operation: AccessOperation) -> dict[str, Any]:
 
     arguments: dict[str, Any] = {}
     for parameter in operation.parameters:
-        if parameter.name in EXAMPLE_VALUES:
+        if operation.operation_id == "record_feedback_action" and parameter.name == "action":
+            arguments[parameter.name] = "pr_opened"
+        elif operation.operation_id == "record_feedback_action" and parameter.name == "url":
+            arguments[parameter.name] = "https://example.test/pull/1"
+        elif parameter.name in EXAMPLE_VALUES:
             arguments[parameter.name] = EXAMPLE_VALUES[parameter.name]
         else:
             arguments[parameter.name] = _FALLBACK_BY_TYPE[parameter.json_schema["type"]]
@@ -150,6 +174,8 @@ _EXAMPLE_RENDERERS = {"http": http_example, "python": python_example, "mcp": mcp
 
 
 def _python_literal(value: Any) -> str:
+    if isinstance(value, bool):
+        return "True" if value else "False"
     _reject_non_json_literals(value)
     return json.dumps(value, ensure_ascii=False)
 
@@ -690,6 +716,9 @@ def _main() -> str:
   <h2>Authentication</h2>
   <p>Every access-registry <code>/v1</code> action requires the shared bearer token:</p>
   {_code_block("Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN", "http", "header")}
+  <p><code>GET /v1/feedback/widget.js</code> is public and contains no token.
+  <code>POST /v1/feedback</code> still requires the shared bearer token.
+  The widget posts to the embedding page's origin, not with a token of its own.</p>
   <p><code>POST /v1/pebble</code> does not accept that token. The ring uses its own bearer:</p>
   {_code_block("Authorization: Bearer $PEBBLE_RING_TOKEN", "http", "header")}
   <div class="callout"><strong>This page does not store tokens or run authenticated calls.</strong>
@@ -714,6 +743,8 @@ def _main() -> str:
       <tr>{_cell("Variable", _code("GROK_PEBBLE_WORK_WEBHOOK_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Bearer for double-click-hold. Missing key or URL returns 503 and does not use the personal webhook.")}</tr>
       <tr>{_cell("Variable", _code("GROK_PEBBLE_WORK_WEBHOOK_URL"))}{_cell("Default", "None.")}{_cell("Notes", "Work destination for double-click-hold. No default URL.")}</tr>
       <tr>{_cell("Variable", _code("XAI_API_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Used only when audio arrives without a transcription.")}</tr>
+      <tr>{_cell("Variable", _code("GROK_FEEDBACK_WEBHOOK_URL"))}{_cell("Default", "None.")}{_cell("Notes", "Process env for feedback delivery. Optional. The Actions secret is HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_URL; render-service-env strips that prefix.")}</tr>
+      <tr>{_cell("Variable", _code("GROK_FEEDBACK_WEBHOOK_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Process env bearer for that webhook. The Actions secret is HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_KEY. Never logged.")}</tr>
       <tr>{_cell("Variable", _code("PEBBLE_AUDIO_TTL_SECONDS"))}{_cell("Default", _code("86400"))}{_cell("Notes", "How long local audio is kept. The event-id dedupe row is kept.")}</tr>
     </tbody>
   </table></div>

@@ -29,12 +29,15 @@ from homelab.server import Config, HomeAssistantError, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "parity-token-do-not-leak"
-PUBLIC_PATHS = ("/health", "/docs", "/openapi.json")
+PUBLIC_PATHS = ("/health", "/docs", "/openapi.json", "/v1/feedback/widget.js")
 TIMESTAMP = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$"
 
 STRING = {"type": "string"}
 INTEGER = {"type": "integer"}
 OBJECT = {"type": "object"}
+BOOLEAN = {"type": "boolean"}
+FEEDBACK_KIND = {"type": "string", "enum": ["notification", "ui", "voice"]}
+FEEDBACK_ACTION = {"type": "string", "enum": ["triaged", "pr_opened", "deployed", "declined"]}
 BUTTONS = {
     "type": "array",
     "maxItems": 3,
@@ -82,7 +85,8 @@ CONTRACTS = (
         "path": "/v1/notify/joe",
         "summary": "Send a mobile notification to Joe",
         "description": (
-            "Send a mobile notification through the configured Home Assistant service for Joe."
+            "Send a mobile notification through the configured Home Assistant service for Joe. "
+            "A Reply text input is included unless feedback is false."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -92,6 +96,7 @@ CONTRACTS = (
             {"name": "group", "location": "body", "required": False, "schema": STRING},
             {"name": "url", "location": "body", "required": False, "schema": STRING},
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
+            {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN, "default": True},
         ),
         "errors": NOTIFY_ERRORS,
         "body_component": "NotificationRequest",
@@ -102,7 +107,8 @@ CONTRACTS = (
         "path": "/v1/notify/jess",
         "summary": "Send a mobile notification to Jess",
         "description": (
-            "Send a mobile notification through the configured Home Assistant service for Jess."
+            "Send a mobile notification through the configured Home Assistant service for Jess. "
+            "A Reply text input is included unless feedback is false."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -112,6 +118,7 @@ CONTRACTS = (
             {"name": "group", "location": "body", "required": False, "schema": STRING},
             {"name": "url", "location": "body", "required": False, "schema": STRING},
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
+            {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN, "default": True},
         ),
         "errors": NOTIFY_ERRORS,
         "body_component": "NotificationRequest",
@@ -145,6 +152,84 @@ CONTRACTS = (
             {"name": "event", "location": "body", "required": False, "schema": OBJECT},
         ),
         "errors": REQUEST_ERRORS,
+    },
+    {
+        "operation_id": "submit_feedback",
+        "method": "POST",
+        "path": "/v1/feedback",
+        "summary": "Record feedback",
+        "description": "Record free-text feedback from a notification, a tailnet UI, or a voice client.",
+        "domain": "Feedback",
+        "parameters": (
+            {"name": "text", "location": "body", "required": True, "schema": STRING},
+            {"name": "kind", "location": "body", "required": True, "schema": FEEDBACK_KIND},
+            {"name": "service", "location": "body", "required": True, "schema": STRING},
+            {"name": "surface", "location": "body", "required": False, "schema": STRING},
+            {"name": "page", "location": "body", "required": False, "schema": STRING},
+            {"name": "route", "location": "body", "required": False, "schema": STRING},
+            {"name": "item_id", "location": "body", "required": False, "schema": STRING},
+            {"name": "notification_id", "location": "body", "required": False, "schema": INTEGER},
+            {"name": "app_version", "location": "body", "required": False, "schema": STRING},
+            {"name": "app_commit", "location": "body", "required": False, "schema": STRING},
+            {"name": "user_agent", "location": "body", "required": False, "schema": STRING},
+            {"name": "attachment_ref", "location": "body", "required": False, "schema": STRING},
+            {"name": "idempotency_key", "location": "body", "required": False, "schema": STRING},
+        ),
+        "errors": (
+            INVALID_REQUEST,
+            UNAUTHORIZED,
+            {"status": "409", "description": "Idempotency key was already used"},
+        ),
+    },
+    {
+        "operation_id": "list_feedback",
+        "method": "GET",
+        "path": "/v1/feedback",
+        "summary": "List feedback records",
+        "description": "List feedback records with delivery status and actions.",
+        "domain": "Feedback",
+        "parameters": (
+            {"name": "limit", "location": "query", "required": False, "schema": INTEGER, "default": 50},
+            {"name": "kind", "location": "query", "required": False, "schema": FEEDBACK_KIND},
+            {"name": "service", "location": "query", "required": False, "schema": STRING},
+            {"name": "notification_id", "location": "query", "required": False, "schema": INTEGER},
+        ),
+        "errors": LIMIT_ERRORS,
+    },
+    {
+        "operation_id": "get_feedback",
+        "method": "GET",
+        "path": "/v1/feedback/{feedback_id}",
+        "summary": "Get one feedback record",
+        "description": "Get one feedback record with delivery status and actions.",
+        "domain": "Feedback",
+        "parameters": (
+            {"name": "feedback_id", "location": "path", "required": True, "schema": INTEGER},
+        ),
+        "errors": (
+            {"status": "400", "description": "Invalid feedback id"},
+            UNAUTHORIZED,
+            {"status": "404", "description": "Feedback not found"},
+        ),
+    },
+    {
+        "operation_id": "record_feedback_action",
+        "method": "POST",
+        "path": "/v1/feedback/{feedback_id}/actions",
+        "summary": "Record a feedback action",
+        "description": "Record a triage action for one feedback record.",
+        "domain": "Feedback",
+        "parameters": (
+            {"name": "feedback_id", "location": "path", "required": True, "schema": INTEGER},
+            {"name": "action", "location": "body", "required": True, "schema": FEEDBACK_ACTION},
+            {"name": "url", "location": "body", "required": False, "schema": STRING},
+            {"name": "note", "location": "body", "required": False, "schema": STRING},
+        ),
+        "errors": (
+            INVALID_REQUEST,
+            UNAUTHORIZED,
+            {"status": "404", "description": "Feedback not found"},
+        ),
     },
     {
         "operation_id": "get_service_catalog",
@@ -215,6 +300,10 @@ EXPECTED_IDS = (
     "notify_jess",
     "list_notifications",
     "record_notification_action",
+    "submit_feedback",
+    "list_feedback",
+    "get_feedback",
+    "record_feedback_action",
     "get_service_catalog",
     "get_smoke_signal_targets",
     "record_workflow_report",
@@ -226,6 +315,10 @@ EXPECTED_ROUTES = (
     ("POST", "/v1/notify/jess"),
     ("GET", "/v1/notifications"),
     ("POST", "/v1/notifications/actions"),
+    ("POST", "/v1/feedback"),
+    ("GET", "/v1/feedback"),
+    ("GET", "/v1/feedback/{feedback_id}"),
+    ("POST", "/v1/feedback/{feedback_id}/actions"),
     ("GET", "/v1/catalog/services"),
     ("GET", "/v1/catalog/smoke-signal-targets"),
     ("POST", "/v1/workflow-reports"),
@@ -241,15 +334,19 @@ PUBLIC_EXPORTS = [
     "HomelabFunctionsClient",
     "HomelabFunctionsError",
     "NotificationActionRouter",
+    "get_feedback",
     "get_service_catalog",
     "get_smoke_signal_targets",
     "get_workflow_report",
+    "list_feedback",
     "list_notifications",
     "list_workflow_reports",
     "notify_jess",
     "notify_joe",
+    "record_feedback_action",
     "record_notification_action",
     "record_workflow_report",
+    "submit_feedback",
     "workflow_report_button",
     "websocket_url",
 ]
@@ -420,7 +517,7 @@ class ContractTests(unittest.TestCase):
             for route in app.router.routes():
                 path = route.resource.canonical
                 available.add((route.method, path))
-                if route.method == "HEAD" or not path.startswith("/v1"):
+                if route.method == "HEAD" or not path.startswith("/v1") or path in PUBLIC_PATHS:
                     continue
                 protected.append((route.method, path))
         self.assertEqual(tuple(protected), EXPECTED_ROUTES)
@@ -680,6 +777,7 @@ class ClientHelperTests(unittest.TestCase):
                     "group": "joe-group",
                     "url": "https://example.test/joe",
                     "buttons": buttons_joe,
+                    "feedback": True,
                 },
             ),
             (
@@ -704,6 +802,7 @@ class ClientHelperTests(unittest.TestCase):
                     "group": "jess-group",
                     "url": "https://example.test/jess",
                     "buttons": buttons_jess,
+                    "feedback": True,
                 },
             ),
             (
@@ -824,6 +923,84 @@ class ClientHelperTests(unittest.TestCase):
                 "/v1/workflow-reports/15",
                 {},
                 None,
+            ),
+            (
+                lambda: homelab.submit_feedback(
+                    "Skipped a paragraph.",
+                    "ui",
+                    "reader",
+                    surface="article",
+                    page="https://reader.home.feocco.com/article/9",
+                    route="/article/9",
+                    item_id="article-9",
+                    app_version="1.4.0",
+                    app_commit="abc1234",
+                    user_agent="Mozilla/5.0",
+                    attachment_ref="library:article-9",
+                    idempotency_key="reader-article-9",
+                    service_url=base,
+                    token=token,
+                ),
+                {"marker": "submit_feedback"},
+                "POST",
+                "/v1/feedback",
+                {},
+                {
+                    "text": "Skipped a paragraph.",
+                    "kind": "ui",
+                    "service": "reader",
+                    "surface": "article",
+                    "page": "https://reader.home.feocco.com/article/9",
+                    "route": "/article/9",
+                    "item_id": "article-9",
+                    "app_version": "1.4.0",
+                    "app_commit": "abc1234",
+                    "user_agent": "Mozilla/5.0",
+                    "attachment_ref": "library:article-9",
+                    "idempotency_key": "reader-article-9",
+                },
+            ),
+            (
+                lambda: homelab.list_feedback(
+                    limit=5,
+                    kind="ui",
+                    service="reader",
+                    notification_id=12,
+                    service_url=base,
+                    token=token,
+                ),
+                {"marker": "list_feedback"},
+                "GET",
+                "/v1/feedback",
+                {"limit": ["5"], "kind": ["ui"], "service": ["reader"], "notification_id": ["12"]},
+                None,
+            ),
+            (
+                lambda: homelab.get_feedback(7, service_url=base, token=token),
+                {"marker": "get_feedback"},
+                "GET",
+                "/v1/feedback/7",
+                {},
+                None,
+            ),
+            (
+                lambda: homelab.record_feedback_action(
+                    7,
+                    "pr_opened",
+                    url="https://example.test/pull/1",
+                    note="Opened a reader fix.",
+                    service_url=base,
+                    token=token,
+                ),
+                {"marker": "record_feedback_action"},
+                "POST",
+                "/v1/feedback/7/actions",
+                {},
+                {
+                    "action": "pr_opened",
+                    "url": "https://example.test/pull/1",
+                    "note": "Opened a reader fix.",
+                },
             ),
         ]
         seen = set()
@@ -1039,7 +1216,7 @@ class OpenAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(catalog.status, 401)
 
     async def test_every_registry_route_rejects_missing_bearer(self):
-        self.assertEqual(len(ACCESS_VECTOR), 9)
+        self.assertEqual(len(ACCESS_VECTOR), 13)
         for operation in ACCESS_VECTOR:
             path = operation.path
             for parameter in operation.parameters:
@@ -1311,7 +1488,16 @@ class EndToEndTests(unittest.TestCase):
                         "priority": "high",
                         "tag": "parity-joe-client",
                         "group": "parity-suite",
-                        "actions": [{"title": "Open", "action": "PARITY_OPEN"}],
+                        "actions": [
+                            {"title": "Open", "action": "PARITY_OPEN"},
+                            {
+                                "title": "Reply",
+                                "action": f"NOTIFICATION_FEEDBACK::{joe['notification_id']}",
+                                "behavior": "textInput",
+                                "textInputButtonTitle": "Send",
+                                "textInputPlaceholder": "Feedback",
+                            },
+                        ],
                     },
                 },
             },
@@ -1347,6 +1533,15 @@ class EndToEndTests(unittest.TestCase):
                         "group": "parity-suite",
                         "url": "https://example.parity/joe",
                         "clickAction": "https://example.parity/joe",
+                        "actions": [
+                            {
+                                "title": "Reply",
+                                "action": f"NOTIFICATION_FEEDBACK::{joe_mcp['notification_id']}",
+                                "behavior": "textInput",
+                                "textInputButtonTitle": "Send",
+                                "textInputPlaceholder": "Feedback",
+                            }
+                        ],
                     },
                 },
             },
@@ -1798,7 +1993,7 @@ class ServiceDocsTests(unittest.IsolatedAsyncioTestCase):
                     "required" if parameter["required"] else "optional",
                 )
                 if "default" in parameter:
-                    self.assertIn(f"default {parameter['default']}", row.cell("Constraints").text())
+                    self.assertIn(f"default {json.dumps(parameter['default'])}", row.cell("Constraints").text())
                 if "maxItems" in parameter["schema"]:
                     self.assertIn(f"at most {parameter['schema']['maxItems']} items", row.cell("Constraints").text())
                 items = parameter["schema"].get("items", {})
@@ -2040,7 +2235,10 @@ class RecipeEndToEndTests(unittest.TestCase):
         namespace = self.run_recipe(self.consumer("homelab-sre-agent").recipe)
         self.assertEqual([call["notify_service"] for call in self.fake.calls], [JOE_SERVICE])
         actions = [item["action"] for item in self.fake.calls[0]["service_data"]["data"]["actions"]]
-        self.assertEqual([action.split("::")[0] for action in actions], ["SRE_APPROVE", "SRE_IGNORE"])
+        self.assertEqual(
+            [action.split("::")[0] for action in actions],
+            ["SRE_APPROVE", "SRE_IGNORE", "NOTIFICATION_FEEDBACK"],
+        )
         latest = namespace["history"]["notifications"][0]
         self.assertEqual(latest["status"], "responded")
         self.assertEqual(latest["group"], "homelab-sre")

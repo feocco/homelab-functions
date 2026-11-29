@@ -1,0 +1,47 @@
+name: Migration guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+env:
+  APPROVAL_LABEL: destructive-change-approved-by-joe
+
+jobs:
+  clear-stale-approval:
+    name: Clear approval on new commits
+    # Joe's label approves the commits he saw. A new push needs a new label.
+    if: >-
+      github.event.action == 'synchronize' &&
+      contains(github.event.pull_request.labels.*.name, 'destructive-change-approved-by-joe')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the approval label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: gh pr edit "${PR}" --repo "${REPO}" --remove-label "${APPROVAL_LABEL}"
+
+  destructive-migration-guard:
+    name: Destructive migration guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: No destructive schema or data statements without Joe's label
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          # A synchronize event still carries the old label; never honor it.
+          APPROVED: ${{ github.event.action != 'synchronize' && contains(github.event.pull_request.labels.*.name, 'destructive-change-approved-by-joe') }}
+        run: |
+          args=(--base "${BASE}" --head HEAD)
+          if [[ "${APPROVED}" == "true" ]]; then args+=(--approved); fi
+          python3 scripts/check-destructive-migrations "${args[@]}"

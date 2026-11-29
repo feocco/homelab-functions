@@ -3,7 +3,8 @@ name: homelab-functions
 description: >-
   Use the homelab-functions broker for named actions such as notify_joe,
   notify_jess, list_notifications, record_notification_action,
-  get_service_catalog, get_smoke_signal_targets, record_workflow_report,
+  get_service_catalog, get_smoke_signal_targets, submit_feedback,
+  list_feedback, get_feedback, record_feedback_action, record_workflow_report,
   list_workflow_reports, and get_workflow_report. For Home Assistant state,
   events, and service calls, use homelab.HomeAssistantWebSocketClient.
 ---
@@ -12,7 +13,7 @@ description: >-
 
 `homelab-functions` is a local broker for a fixed set of reusable actions. The action list is the `AccessVector` registry in `homelab/access.py`. Call an action with `HomelabFunctionsClient`, the HTTP API, or the homelab-functions MCP server. MCP tool names match the operation ids in that registry.
 
-`/health`, `/docs`, and `/openapi.json` are public. Every `/v1` action requires `HOMELAB_FUNCTIONS_TOKEN`.
+`/health`, `/docs`, `/openapi.json`, and `/v1/feedback/widget.js` are public. Every other `/v1` action requires `HOMELAB_FUNCTIONS_TOKEN`. The widget script does not contain that token.
 
 Use the notification group, tag pattern, and action prefix your caller owns in the caller matrix in `docs/architecture.md` or on `GET /docs#callers`. For example, `@Rosie` uses group `rosie` and the `ROSIE_` prefix, and notifies Jess only after Joe confirms.
 
@@ -20,7 +21,7 @@ Do not send Home Assistant state, events, or service calls through this broker. 
 
 ## Notify Joe
 
-Use `notify_joe` to send a mobile notification to Joe through the configured Home Assistant notify service. Pass a title and a message. Add a tag, group, URL, or buttons when the phone notification needs them.
+Use `notify_joe` to send a mobile notification to Joe through the configured Home Assistant notify service. Pass a title and a message. Add a tag, group, URL, or buttons when the phone notification needs them. A Reply text input is included unless `feedback` is false. Home Assistant companion notifications accept at most three actions, so feedback on leaves room for two other buttons.
 
 ## Notify Jess
 
@@ -32,7 +33,27 @@ Use `list_notifications` to read recent rows from the shared notification ledger
 
 ## Record a notification action
 
-Use `record_notification_action` when a service has already handled a mobile button press and needs the shared ledger to store that action. The call stores the action. It does not run the action.
+Use `record_notification_action` when a service has already handled a mobile button press and needs the shared ledger to store that action. The call stores the action. It does not run the action. A `NOTIFICATION_FEEDBACK::<notification id>` reply is also stored as shared feedback.
+
+## Submit feedback
+
+Use `submit_feedback` for free text from a notification, a tailnet page, or a voice client. `kind` is `notification`, `ui`, or `voice`. Pass `service`, and when you have them the surface, page, route, item id, app version, app commit, and an attachment reference. Do not send raw uploads. `notification` kind requires `notification_id`.
+
+## List feedback
+
+Use `list_feedback` to read feedback with its webhook delivery status and triage actions. Filter with `kind`, `service`, `notification_id`, and `limit`.
+
+## Get one feedback record
+
+Use `get_feedback` when you already have a feedback id.
+
+## Record a feedback action
+
+Use `record_feedback_action` after triage. `action` is `triaged`, `pr_opened`, `deployed`, or `declined`. `pr_opened` and `deployed` require an `url`.
+
+## Feedback widget
+
+`GET /v1/feedback/widget.js` is a public script with no broker token. It posts to the embedding page's origin at `/v1/feedback`. That page must already be signed in through its existing auth and must proxy the POST to this broker with `Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN` added on the server. The process reads `GROK_FEEDBACK_WEBHOOK_URL` and `GROK_FEEDBACK_WEBHOOK_KEY`. Those are not the GitHub Actions secret names; homelab-config stores `HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_URL` and `HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_KEY`, and render-service-env strips the `HOMELAB_FUNCTIONS__` prefix.
 
 ## Service catalog
 

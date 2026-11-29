@@ -59,9 +59,56 @@ homelab.notify_jess(
 )
 ```
 
-`notify_joe` takes the same arguments. Use a tag that is unique per
-conversation, and the group your caller owns in the
+`notify_joe` takes the same arguments. Both calls include a Reply text
+input unless `feedback=False`. Companion notifications have three action
+slots, so leave feedback on and pass at most two other buttons. Use a tag
+that is unique per conversation, and the group your caller owns in the
 [caller matrix](docs/architecture.md#callers).
+
+### Send feedback
+
+Notification replies are one kind of feedback. Pages and voice clients use
+the same ledger:
+
+```python
+recorded = homelab.submit_feedback(
+    "The narration skipped a paragraph.",
+    "ui",
+    "reader",
+    surface="article",
+    route="/article/9",
+    item_id="article-9",
+    app_commit="abc1234",
+)
+homelab.record_feedback_action(
+    recorded["feedback_id"],
+    "pr_opened",
+    url="https://example.test/pull/1",
+)
+```
+
+`kind` is `notification`, `ui`, or `voice`. `notification` also requires
+`notification_id`. `attachment_ref` is a reference only. The route rejects
+raw uploads. `list_notifications` includes linked feedback, delivery, and
+actions. `list_feedback` and `get_feedback` return the same audit directly.
+
+Reader can embed the button with one tag. The script is public and has no
+broker token. It posts to the page origin, so Reader must proxy
+`POST /v1/feedback` after its existing Authentik session check and add
+`Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN` on the server:
+
+```html
+<script
+  src="https://homelab-functions.home.feocco.com/v1/feedback/widget.js"
+  data-service="reader"
+  data-surface="article"
+  defer
+></script>
+```
+
+Put `data-item-id` and `data-app-commit` on that tag or on `<html>` when the
+page has an article id or build commit. The widget reads the current URL and
+route itself.
 
 ### Check for a reply
 
@@ -237,6 +284,8 @@ XAI_STT_MODEL=grok-voice-transcribe-2.0
 PEBBLE_LEDGER_PATH=/app/data/pebble-events.sqlite3
 PEBBLE_AUDIO_DIR=/app/data/pebble-audio
 PEBBLE_AUDIO_TTL_SECONDS=86400
+GROK_FEEDBACK_WEBHOOK_URL=
+GROK_FEEDBACK_WEBHOOK_KEY=
 ```
 
 `PEBBLE_RING_TOKEN` and `GROK_PEBBLE_WEBHOOK_KEY` are required before a
@@ -246,6 +295,15 @@ Cursor webhook above when unset. `GROK_PEBBLE_WORK_WEBHOOK_URL` and
 returns 503 until both are set, and it is not sent to the personal webhook.
 `XAI_API_KEY` is required only when audio arrives without a transcription.
 The other pebble variables have the defaults shown.
+
+`GROK_FEEDBACK_WEBHOOK_URL` and `GROK_FEEDBACK_WEBHOOK_KEY` are the process
+environment names this service reads. They are optional. homelab-config keeps
+the GitHub Actions secrets as `HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_URL`
+and `HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_KEY`. `render-service-env`
+strips the `HOMELAB_FUNCTIONS__` prefix and injects the unprefixed process
+names above, the same way it does for `GROK_PEBBLE_WORK_WEBHOOK_URL` and
+`GROK_PEBBLE_WORK_WEBHOOK_KEY`. This process does not read the prefixed
+secret names. The webhook key is not logged.
 
 Python client and MCP server:
 
