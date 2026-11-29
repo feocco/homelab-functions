@@ -130,7 +130,7 @@ you have re-read those functions, rerun both commands, and the model still
 describes them. A green TLC run does not by itself mean the model still
 matches the code.
 
-sync_commit: 13efe00e37d3b4e3c8a238304813eaeb528e00e3
+sync_commit: a298e07c9c537c9370591e39b707c61bb3d78904
 
 - `homelab/server.py`: `notify_joe`, `notify_jess`, `notify_recipient`, `list_notifications`, `record_notification_action`
 - `homelab/notification_ledger.py`: `record_sent`, `record_action`, `_existing_action`, `_latest_matching_notification_id`, `list_notifications`, `_notification_from_row`, `_actions_for_notification`
