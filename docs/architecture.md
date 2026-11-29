@@ -1,8 +1,10 @@
 # homelab-functions architecture
 
 This document explains how `homelab-functions` is put together and why. For
-task-oriented steps, see the [README](../README.md). For the full operation
-reference, open `GET /docs` on a running server.
+the live operation reference, recipes, and environment variables, open
+[the docs page](https://homelab-functions.home.feocco.com/docs#overview)
+or `GET /docs` on a local server. For how to run the server and the test
+commands, see the [README](../README.md).
 
 ## Named actions, not a proxy
 

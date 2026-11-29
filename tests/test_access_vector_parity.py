@@ -2291,6 +2291,22 @@ class ServiceDocsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(recipes), [item["slug"] for item in EXPECTED_CALLERS])
 
 
+class ReadmeContractTests(unittest.TestCase):
+    def test_readme_points_at_the_live_docs(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/architecture.md#callers", readme)
+        self.assertIn("/docs#overview", readme)
+
+    def test_readme_does_not_enumerate_v1_routes(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        listed = re.findall(r"/v1/[A-Za-z0-9_{}.-]+", readme)
+        self.assertEqual(
+            listed,
+            [],
+            "README must not list /v1 routes; those belong on GET /docs so they cannot drift",
+        )
+
+
 class CallerMatrixTests(unittest.TestCase):
     def test_registry_matches_requested_rows(self):
         self.assertEqual(len(CONSUMERS), len(EXPECTED_CALLERS))
@@ -2320,8 +2336,6 @@ class CallerMatrixTests(unittest.TestCase):
                 self.assertIn(f"`{value}`", line)
             for operation_id, condition in expected["uses"]:
                 self.assertIn(f"`{operation_id}`" + (f" ({condition})" if condition else ""), line)
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("docs/architecture.md#callers", readme)
 
     def test_recipes_follow_their_row(self):
         for consumer in CONSUMERS:
