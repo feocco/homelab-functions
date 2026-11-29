@@ -235,7 +235,6 @@ class HomeAssistantWebSocketClient:
         message_id = payload.get("id")
         if message_id is None:
             return
-        # The socket payload is untyped JSON. The pending map is keyed by int.
         future = self._pending.pop(cast(int, message_id), None)
         if not future:
             return

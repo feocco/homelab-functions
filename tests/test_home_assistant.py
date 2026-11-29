@@ -188,8 +188,7 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_event_handler_can_make_request_on_same_websocket(self):
         websocket = FakeWebSocket([])
         client = self.make_client()
-        # FakeWebSocket stands in for the aiohttp socket on this test seam.
-        client._ws = websocket  # pyright: ignore[reportAttributeAccessIssue]
+        client._ws = websocket
         handler_results = []
 
         async def handler(_event):

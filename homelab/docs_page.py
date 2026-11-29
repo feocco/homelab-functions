@@ -310,8 +310,6 @@ def _parameter_table(operation: AccessOperation) -> str:
                 else '<span class="pill">optional</span>'
             )
             constraints = "; ".join(escape(note) for note in row["constraints"])
-            # The class fragment stays outside the f-string. Reusing the outer
-            # quote inside the expression is a syntax error on Python 3.11.
             nested_class = ' class="nested"' if nested else ""
             rows.append(
                 f'<tr data-param="{escape(row["name"])}"{nested_class}>'
