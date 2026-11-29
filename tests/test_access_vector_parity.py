@@ -38,6 +38,19 @@ OBJECT = {"type": "object"}
 BOOLEAN = {"type": "boolean"}
 FEEDBACK_KIND = {"type": "string", "enum": ["notification", "ui", "voice"]}
 FEEDBACK_ACTION = {"type": "string", "enum": ["triaged", "pr_opened", "deployed", "declined"]}
+REVIEW_COMMENTS = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "required": ["path", "line", "body"],
+        "properties": {
+            "path": {"type": "string"},
+            "line": {"type": "integer"},
+            "side": {"type": "string", "enum": ["LEFT", "RIGHT"]},
+            "body": {"type": "string"},
+        },
+    },
+}
 BUTTONS = {
     "type": "array",
     "maxItems": 3,
@@ -76,6 +89,15 @@ REPORT_ERRORS = (
     {"status": "400", "description": "Invalid report id"},
     UNAUTHORIZED,
     {"status": "404", "description": "Report not found"},
+)
+PR_REVIEW_ERRORS = (
+    INVALID_REQUEST,
+    UNAUTHORIZED,
+    {"status": "403", "description": "Repository is not on the allowlist"},
+    {"status": "409", "description": "Pull request is authored by a bot"},
+    {"status": "502", "description": "GitHub rejected the review request"},
+    {"status": "503", "description": "GitHub App is not configured"},
+    {"status": "504", "description": "Timed out calling GitHub"},
 )
 
 CONTRACTS = (
@@ -294,6 +316,29 @@ CONTRACTS = (
         "errors": REPORT_ERRORS,
     },
     {
+        "operation_id": "post_pr_review",
+        "method": "POST",
+        "path": "/v1/github/pr-review",
+        "summary": "Post a COMMENT pull request review as the GitHub App",
+        "description": (
+            "Mint a GitHub App installation token on the server and post one pull request "
+            "review. The review event is always COMMENT. The request cannot approve or "
+            "request changes. Repositories must be on the configured allowlist. Pull "
+            "requests authored by a login ending in [bot] are rejected. Returns 503 when "
+            "the GitHub App is not configured."
+        ),
+        "domain": "Pull request reviews",
+        "parameters": (
+            {"name": "repo", "location": "body", "required": True, "schema": STRING},
+            {"name": "pr", "location": "body", "required": True, "schema": INTEGER},
+            {"name": "commit_sha", "location": "body", "required": True, "schema": STRING},
+            {"name": "body", "location": "body", "required": True, "schema": STRING},
+            {"name": "comments", "location": "body", "required": False, "schema": REVIEW_COMMENTS},
+        ),
+        "errors": PR_REVIEW_ERRORS,
+        "body_component": "PullRequestReviewRequest",
+    },
+    {
         "operation_id": "post_status_update",
         "method": "POST",
         "path": "/v1/status/joe",
@@ -353,6 +398,7 @@ EXPECTED_IDS = (
     "record_workflow_report",
     "list_workflow_reports",
     "get_workflow_report",
+    "post_pr_review",
     "post_status_update",
     "send_catchup",
 )
@@ -370,6 +416,7 @@ EXPECTED_ROUTES = (
     ("POST", "/v1/workflow-reports"),
     ("GET", "/v1/workflow-reports"),
     ("GET", "/v1/workflow-reports/{report_id}"),
+    ("POST", "/v1/github/pr-review"),
     ("POST", "/v1/status/joe"),
     ("POST", "/v1/catchup/joe"),
     ("POST", "/v1/pebble"),
@@ -391,6 +438,7 @@ PUBLIC_EXPORTS = [
     "list_workflow_reports",
     "notify_jess",
     "notify_joe",
+    "post_pr_review",
     "post_status_update",
     "record_feedback_action",
     "record_notification_action",
@@ -460,6 +508,38 @@ class FakeResponse:
 
     def read(self):
         return json.dumps(self.payload).encode("utf-8")
+
+
+class FakeGitHubReviewer:
+    def __init__(self):
+        self.calls = []
+
+    async def post_review(self, review):
+        payload = {
+            "repo": review.repo,
+            "pr": review.pr,
+            "commit_sha": review.commit_sha,
+            "body": review.body,
+            "comments": [
+                {
+                    "path": comment.path,
+                    "line": comment.line,
+                    "side": comment.side,
+                    "body": comment.body,
+                }
+                for comment in review.comments
+            ],
+        }
+        self.calls.append(payload)
+        return {
+            "status": "commented",
+            "event": "COMMENT",
+            "repo": review.repo,
+            "pr": review.pr,
+            "commit_sha": review.commit_sha,
+            "review_id": 1000 + len(self.calls),
+            "html_url": f"https://github.com/{review.repo}/pull/{review.pr}#pullrequestreview-fake",
+        }
 
 
 class FakeHomeAssistant:
@@ -998,6 +1078,38 @@ class ClientHelperTests(unittest.TestCase):
                 None,
             ),
             (
+                lambda: homelab.post_pr_review(
+                    "feocco/homelab-functions",
+                    29,
+                    "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
+                    "No issues found.",
+                    comments=[{
+                        "path": "homelab/server.py",
+                        "line": 80,
+                        "side": "RIGHT",
+                        "body": "Return 401 when the proxy header is missing.",
+                    }],
+                    service_url=base,
+                    token=token,
+                ),
+                {"marker": "post_pr_review"},
+                "POST",
+                "/v1/github/pr-review",
+                {},
+                {
+                    "repo": "feocco/homelab-functions",
+                    "pr": 29,
+                    "commit_sha": "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
+                    "body": "No issues found.",
+                    "comments": [{
+                        "path": "homelab/server.py",
+                        "line": 80,
+                        "side": "RIGHT",
+                        "body": "Return 401 when the proxy header is missing.",
+                    }],
+                },
+            ),
+            (
                 lambda: homelab.submit_feedback(
                     "Skipped a paragraph.",
                     "ui",
@@ -1289,7 +1401,7 @@ class OpenAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(catalog.status, 401)
 
     async def test_every_registry_route_rejects_missing_bearer(self):
-        self.assertEqual(len(ACCESS_VECTOR), 15)
+        self.assertEqual(len(ACCESS_VECTOR), len(EXPECTED_IDS))
         for operation in ACCESS_VECTOR:
             path = operation.path
             for parameter in operation.parameters:
@@ -1385,8 +1497,13 @@ class EndToEndTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = TemporaryDirectory()
         self.fake = FakeHomeAssistant()
+        self.github = FakeGitHubReviewer()
         self.background = BackgroundApp(
-            create_app(write_runtime(Path(self.tmpdir.name)), ha_client=self.fake)
+            create_app(
+                write_runtime(Path(self.tmpdir.name)),
+                ha_client=self.fake,
+                github_reviewer=self.github,
+            )
         )
         self.url = self.background.start()
         self.api = HomelabFunctionsClient(self.url, TOKEN, timeout=5)
@@ -1839,6 +1956,37 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn(TOKEN, json.dumps(missing_body))
         self.assertNotIn(TOKEN, self.read_stderr())
 
+        review = self.api.post_pr_review(
+            "feocco/homelab-functions",
+            29,
+            "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
+            "No issues found.",
+            comments=[{
+                "path": "homelab/server.py",
+                "line": 80,
+                "side": "RIGHT",
+                "body": "Return 401 when the proxy header is missing.",
+            }],
+        )
+        self.assertEqual(review["status"], "commented")
+        self.assertEqual(review["event"], "COMMENT")
+        self.assertEqual(review["pr"], 29)
+        self.assertEqual(len(self.github.calls), 1)
+        mcp_review_error, mcp_review = self.call_tool(
+            "post_pr_review",
+            {
+                "repo": "feocco/homelab-functions",
+                "pr": 30,
+                "commit_sha": "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
+                "body": "No issues found.",
+            },
+        )
+        self.assertFalse(mcp_review_error)
+        self.assertEqual(mcp_review["event"], "COMMENT")
+        self.assertEqual(mcp_review["pr"], 30)
+        self.assertEqual(len(self.github.calls), 2)
+        self.assertNotIn(TOKEN, json.dumps(mcp_review))
+
 
 EXPECTED_CALLERS = (
     {
@@ -1874,6 +2022,15 @@ EXPECTED_CALLERS = (
         "groups": (),
         "tags": (),
         "prefixes": ("WORKFLOW_REPORT",),
+    },
+    {
+        "slug": "second-eye",
+        "label": "`Second Eye` (Grok Bot)",
+        "uses": (("post_pr_review", ""),),
+        "helpers": (),
+        "groups": (),
+        "tags": (),
+        "prefixes": (),
     },
     {
         "slug": "runtime-checkers",
@@ -2207,6 +2364,22 @@ class ServiceDocsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(recipes), [item["slug"] for item in EXPECTED_CALLERS])
 
 
+class ReadmeContractTests(unittest.TestCase):
+    def test_readme_points_at_the_live_docs(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/architecture.md#callers", readme)
+        self.assertIn("/docs#overview", readme)
+
+    def test_readme_does_not_enumerate_v1_routes(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        listed = re.findall(r"/v1/[A-Za-z0-9_{}.-]+", readme)
+        self.assertEqual(
+            listed,
+            [],
+            "README must not list /v1 routes; those belong on GET /docs so they cannot drift",
+        )
+
+
 class CallerMatrixTests(unittest.TestCase):
     def test_registry_matches_requested_rows(self):
         self.assertEqual(len(CONSUMERS), len(EXPECTED_CALLERS))
@@ -2236,8 +2409,6 @@ class CallerMatrixTests(unittest.TestCase):
                 self.assertIn(f"`{value}`", line)
             for operation_id, condition in expected["uses"]:
                 self.assertIn(f"`{operation_id}`" + (f" ({condition})" if condition else ""), line)
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("docs/architecture.md#callers", readme)
 
     def test_recipes_follow_their_row(self):
         for consumer in CONSUMERS:
@@ -2268,7 +2439,14 @@ class RecipeEndToEndTests(unittest.TestCase):
     def setUp(self):
         self.tmpdir = TemporaryDirectory()
         self.fake = FakeHomeAssistant()
-        self.background = BackgroundApp(create_app(write_runtime(Path(self.tmpdir.name)), ha_client=self.fake))
+        self.github = FakeGitHubReviewer()
+        self.background = BackgroundApp(
+            create_app(
+                write_runtime(Path(self.tmpdir.name)),
+                ha_client=self.fake,
+                github_reviewer=self.github,
+            )
+        )
         self.url = self.background.start()
         self.api = HomelabFunctionsClient(self.url, TOKEN, timeout=5)
         self.env = patch.dict(os.environ, {"HOMELAB_FUNCTIONS_URL": self.url, "HOMELAB_FUNCTIONS_TOKEN": TOKEN})
@@ -2330,4 +2508,11 @@ class RecipeEndToEndTests(unittest.TestCase):
         namespace = self.run_recipe(self.consumer("runtime-checkers").recipe)
         self.assertEqual(namespace["services"], CATALOG["services"])
         self.assertEqual(namespace["targets"], SMOKE_TARGETS["targets"])
+
+    def test_second_eye_posts_a_comment_review(self):
+        namespace = self.run_recipe(self.consumer("second-eye").recipe)
+        self.assertEqual(namespace["result"]["event"], "COMMENT")
+        self.assertEqual(namespace["result"]["status"], "commented")
+        self.assertEqual(self.github.calls[0]["repo"], "feocco/homelab-functions")
+        self.assertEqual(self.github.calls[0]["pr"], 29)
         self.assertEqual(self.fake.calls, [])

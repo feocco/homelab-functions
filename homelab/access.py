@@ -21,6 +21,19 @@ _FEEDBACK_ACTION: dict[str, Any] = {
     "type": "string",
     "enum": ["triaged", "pr_opened", "deployed", "declined"],
 }
+_REVIEW_COMMENTS: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "required": ["path", "line", "body"],
+        "properties": {
+            "path": {"type": "string"},
+            "line": {"type": "integer"},
+            "side": {"type": "string", "enum": ["LEFT", "RIGHT"]},
+            "body": {"type": "string"},
+        },
+    },
+}
 _BUTTONS: dict[str, Any] = {
     "type": "array",
     "maxItems": 3,
@@ -513,6 +526,36 @@ ACCESS_VECTOR = AccessVector(
                 AccessError("400", "Invalid report id"),
                 AccessError("404", "Report not found"),
             ),
+        ),
+        AccessOperation(
+            operation_id="post_pr_review",
+            method="POST",
+            path="/v1/github/pr-review",
+            summary="Post a COMMENT pull request review as the GitHub App",
+            description=(
+                "Mint a GitHub App installation token on the server and post one pull request "
+                "review. The review event is always COMMENT. The request cannot approve or "
+                "request changes. Repositories must be on the configured allowlist. Pull "
+                "requests authored by a login ending in [bot] are rejected. Returns 503 when "
+                "the GitHub App is not configured."
+            ),
+            domain="Pull request reviews",
+            parameters=(
+                _param("repo", "body", _STRING, required=True),
+                _param("pr", "body", _INTEGER, required=True),
+                _param("commit_sha", "body", _STRING, required=True),
+                _param("body", "body", _STRING, required=True),
+                _param("comments", "body", _REVIEW_COMMENTS),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("403", "Repository is not on the allowlist"),
+                AccessError("409", "Pull request is authored by a bot"),
+                AccessError("502", "GitHub rejected the review request"),
+                AccessError("503", "GitHub App is not configured"),
+                AccessError("504", "Timed out calling GitHub"),
+            ),
+            body_component="PullRequestReviewRequest",
         ),
         AccessOperation(
             operation_id="post_status_update",

@@ -5,8 +5,8 @@ description: >-
   notify_jess, list_notifications, record_notification_action,
   get_service_catalog, get_smoke_signal_targets, submit_feedback,
   list_feedback, get_feedback, record_feedback_action, record_workflow_report,
-  list_workflow_reports, get_workflow_report, post_status_update, and
-  send_catchup. For Home Assistant state,
+  list_workflow_reports, get_workflow_report, post_pr_review,
+  post_status_update, and send_catchup. For Home Assistant state,
   events, and service calls, use homelab.HomeAssistantWebSocketClient.
 ---
 
@@ -76,6 +76,10 @@ Use `list_workflow_reports` to read recent workflow reports. Filter with `workfl
 
 Use `get_workflow_report` when you already have a report id and need that one record.
 
+
+## Post a pull request review
+
+Use `post_pr_review` to post one GitHub pull request review as the configured GitHub App. Pass `repo` as `owner/name`, the pull request number, the head `commit_sha`, a review `body`, and optional inline `comments` (`path`, `line`, optional `side`, and `body`; the body may include suggestion blocks). The server holds the app private key, mints an installation token, and always posts `event=COMMENT`. It cannot approve or request changes. Repositories not on `SECOND_EYE_REPO_ALLOWLIST` are rejected. Pull requests whose author login ends in `[bot]` are rejected. If `SECOND_EYE_APP_ID` or `SECOND_EYE_APP_PRIVATE_KEY` is unset, the call returns 503. Those are process environment names; this service does not read a `HOMELAB_FUNCTIONS__` prefix. The key and tokens are never logged.
 ## Post a status update
 
 Use `post_status_update` to store bot's latest status for Joe, for the ring catch-up. Write `text` to be heard, in plain sentences with no markdown or links. If it ends with a question, or you pass `question`, Joe's next personal ring reply after the catch-up is forwarded with `reply_to` naming that question.

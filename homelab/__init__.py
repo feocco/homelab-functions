@@ -26,6 +26,7 @@ _EXPORTS = {
     "list_workflow_reports": ("homelab.client", "list_workflow_reports"),
     "notify_jess": ("homelab.client", "notify_jess"),
     "notify_joe": ("homelab.client", "notify_joe"),
+    "post_pr_review": ("homelab.client", "post_pr_review"),
     "post_status_update": ("homelab.client", "post_status_update"),
     "record_feedback_action": ("homelab.client", "record_feedback_action"),
     "record_notification_action": ("homelab.client", "record_notification_action"),

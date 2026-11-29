@@ -17,8 +17,10 @@ python3 -m venv .venv
 ./.venv/bin/pip install -e '.[test]'
 ```
 
-Put the server variables from the README configuration section in `.env`,
-then start the broker:
+Put the process variables listed on `GET /docs#urls` in `.env`, along with
+`HA_URL`, `HA_LONG_LIVED_TOKEN`, `HA_NOTIFY_JOE_SERVICE`,
+`HA_NOTIFY_JESS_SERVICE`, `SERVICE_HOST`, and `SERVICE_PORT`.
+Then start the broker:
 
 ```bash
 ./.venv/bin/python -m homelab.server
@@ -117,6 +119,14 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
   byte, keyed by ring. It never leaves the host: not in the JSON forward, not
   in logs, not through an MCP tool or client method. Do not log ring ids or
   transcripts. Test fixtures use the synthetic tone in `tests/fixtures/`.
+
+- `POST /v1/github/pr-review` (`post_pr_review`) posts a GitHub pull request
+  review as a GitHub App. The review event is always COMMENT. The process
+  reads `SECOND_EYE_APP_ID`, `SECOND_EYE_APP_PRIVATE_KEY`, and
+  `SECOND_EYE_REPO_ALLOWLIST`. `render-service-env` strips a
+  `HOMELAB_FUNCTIONS__` prefix if those secrets are added later. Do not read
+  the prefixed names here. Do not log the key or tokens. A missing app id or
+  private key returns 503 `second_eye_app_not_configured`.
 - Do not add generic Home Assistant state, event, or service-call
   operations to the registry. Use `homelab.HomeAssistantWebSocketClient`
   for that work.
@@ -133,8 +143,8 @@ Callers and their ledger conventions live in `CONSUMERS` in
   docstrings.
 - Add class-level usage examples when lifecycle matters, such as async
   context managers.
-- Keep README examples for end-to-end workflows. Keep docstrings for
-  call-site usage.
+- Keep `/docs` recipes for end-to-end workflows. Keep docstrings for
+  call-site usage. Do not list `/v1` routes in the README.
 - Use `homelab.HomeAssistantWebSocketClient` for new Python Home Assistant
   integrations.
 - Keep comments only when they record a non-obvious reason the code cannot

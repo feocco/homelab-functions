@@ -53,6 +53,17 @@ from .feedback import (
     widget_javascript,
 )
 from .feedback_ledger import FeedbackLedger
+from .github_pr_review import (
+    ALLOWLIST_ENV,
+    APP_ID_ENV,
+    PRIVATE_KEY_ENV,
+    GitHubAPIError,
+    GitHubAppReviewer,
+    PullRequestReviewPoster,
+    ReviewRejected,
+    normalize_private_key,
+    validate_pr_review_payload,
+)
 from .home_assistant import HomeAssistantConfig
 from .notification_ledger import NotificationLedger
 from .pebble_archive import PebbleAudioArchive
@@ -129,6 +140,9 @@ class Config:
     xai_stt_model: str = DEFAULT_STT_MODEL
     pebble_ledger_path: str = "/app/data/pebble-events.sqlite3"
     pebble_audio_dir: str = "/app/data/pebble-audio"
+    second_eye_app_id: str = ""
+    second_eye_app_private_key: str = ""
+    second_eye_repo_allowlist: str = ""
     catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
     catchup_voice_id: str = "eve"
 
@@ -188,6 +202,9 @@ class Config:
                 "/app/data/pebble-events.sqlite3",
             ),
             pebble_audio_dir=os.environ.get("PEBBLE_AUDIO_DIR", "/app/data/pebble-audio"),
+            second_eye_app_id=os.environ.get(APP_ID_ENV, "").strip(),
+            second_eye_app_private_key=normalize_private_key(os.environ.get(PRIVATE_KEY_ENV, "")),
+            second_eye_repo_allowlist=os.environ.get(ALLOWLIST_ENV, "").strip(),
             catchup_public_base_url=os.environ.get(
                 "CATCHUP_PUBLIC_BASE_URL", "https://homelab-functions.home.feocco.com"
             ).rstrip("/"),
@@ -552,7 +569,11 @@ def service_openapi() -> dict[str, Any]:
                     "summary": "Feedback widget script",
                     "description": (
                         "Public script. It contains no broker token. "
-                        "POST /v1/feedback still requires the bearer token."
+                        "Load it with a data-service attribute, and optional "
+                        "data-surface, data-item-id, and data-app-commit attributes. "
+                        "The widget posts to the page origin, so the embedding app "
+                        "must proxy POST /v1/feedback and add "
+                        "Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN on the server."
                     ),
                     "responses": {"200": {"description": "JavaScript feedback widget"}},
                 }
@@ -579,6 +600,7 @@ ACTION_RECORDER_TASK_KEY = web.AppKey("notification_action_recorder_task", async
 PEBBLE_STATE_KEY = web.AppKey("pebble_state", dict)
 PEBBLE_FORWARDER_KEY = web.AppKey("pebble_forwarder", object)
 PEBBLE_TRANSCRIBER_KEY = web.AppKey("pebble_transcriber", object)
+GITHUB_REVIEWER_KEY = web.AppKey("github_reviewer", PullRequestReviewPoster)
 
 
 def _bearer_protected(handler):
@@ -654,6 +676,7 @@ def _register_protected_routes(app: web.Application) -> None:
         "record_workflow_report": record_workflow_report,
         "list_workflow_reports": list_workflow_reports,
         "get_workflow_report": get_workflow_report,
+        "post_pr_review": post_pr_review,
         "post_status_update": post_status_update,
         "send_catchup": send_catchup,
     }
@@ -684,6 +707,7 @@ def create_app(
     pebble_transcriber: Any | None = None,
     feedback_poster: Any | None = None,
     feedback_sleep: Any | None = None,
+    github_reviewer: Any | None = None,
     catchup_speech: Any | None = None,
 ) -> web.Application:
     pebble_settings = PebbleSettings.from_config(config)
@@ -695,6 +719,8 @@ def create_app(
         config.grok_feedback_webhook_key,
         config.xai_api_key,
         config.ha_long_lived_token,
+        config.second_eye_app_private_key,
+        normalize_private_key(config.second_eye_app_private_key),
     )
     prepare_pebble_storage(config.pebble_ledger_path)
     app = web.Application(middlewares=[feedback_cors_middleware])
@@ -755,6 +781,8 @@ def create_app(
         app[PEBBLE_FORWARDER_KEY] = pebble_forwarder
     if pebble_transcriber is not None:
         app[PEBBLE_TRANSCRIBER_KEY] = pebble_transcriber
+    if github_reviewer is not None:
+        app[GITHUB_REVIEWER_KEY] = github_reviewer
     _register_public_routes(app)
     _register_protected_routes(app)
     _register_http_only_routes(app)
@@ -1524,6 +1552,32 @@ async def get_workflow_report(request: web.Request) -> web.Response:
             detail="report_id",
         )
     return web.json_response({"report": report})
+
+
+
+async def post_pr_review(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        review = validate_pr_review_payload(payload)
+    except ReviewRejected as exc:
+        return error_response(exc.status, exc.code, str(exc), detail=exc.field)
+    except ValueError:
+        return error_response(
+            HTTPStatus.BAD_REQUEST,
+            "invalid_request",
+            "Request body must be a JSON object",
+        )
+
+    reviewer = request.app.get(GITHUB_REVIEWER_KEY)
+    if reviewer is None:
+        reviewer = GitHubAppReviewer.from_config(request.app[CONFIG_KEY])
+    try:
+        result = await reviewer.post_review(review)
+    except ReviewRejected as exc:
+        return error_response(exc.status, exc.code, str(exc), detail=exc.field)
+    except GitHubAPIError as exc:
+        return error_response(exc.status, exc.code, str(exc))
+    return web.json_response(result)
 
 
 def parse_limit(raw_limit: str | None, *, default: int) -> int:
