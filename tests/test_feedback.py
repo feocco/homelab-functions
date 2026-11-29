@@ -111,6 +111,30 @@ class FeedbackApiTests(AioHTTPTestCase):
         )
         self.assertEqual(self.ha.calls[0]["service_data"]["data"]["actions"][0]["behavior"], "textInput")
 
+    async def test_failed_send_stays_audited_and_is_not_matched(self):
+        from homelab.server import HomeAssistantError
+
+        sent = await self.notify(tag="plant-ficus")
+        sent_id = (await sent.json())["notification_id"]
+
+        async def failing(service_data, *, notify_service):
+            raise HomeAssistantError("down")
+
+        self.ha.send_notification = failing
+        failed = await self.notify(tag="plant-ficus")
+        self.assertEqual(failed.status, 502)
+        listed = await self.client.get("/v1/notifications", headers=self.auth())
+        rows = (await listed.json())["notifications"]
+        statuses = {row["id"]: row["status"] for row in rows}
+        self.assertEqual(statuses[sent_id], "sent")
+        self.assertIn("failed", statuses.values())
+        recorded = await self.client.post(
+            "/v1/notifications/actions",
+            json={"action": "OPEN", "tag": "plant-ficus", "group": "plant-monitor"},
+            headers=self.auth(),
+        )
+        self.assertEqual((await recorded.json())["notification_id"], sent_id)
+
     async def test_opt_out_omits_the_reply_action(self):
         response = await self.notify(feedback=False, buttons=[{"title": "Open", "action": "OPEN"}])
         self.assertEqual(response.status, 200)
@@ -118,17 +142,20 @@ class FeedbackApiTests(AioHTTPTestCase):
 
     async def test_action_limit_reserves_one_slot_unless_opted_out(self):
         three = [{"title": "One", "action": "ONE"}, {"title": "Two", "action": "TWO"}, {"title": "Three", "action": "THREE"}]
-        blocked = await self.notify(buttons=three)
+        blocked = await self.notify(feedback=True, buttons=three)
         blocked_body = await blocked.json()
         self.assertEqual(blocked.status, 400)
         self.assertIn("action slots", blocked_body["error"]["message"])
         allowed = await self.notify(feedback=False, buttons=three)
         self.assertEqual(allowed.status, 200)
         self.assertEqual(len(self.ha.calls[0]["service_data"]["data"]["actions"]), 3)
+        legacy = await self.notify(tag="legacy-three", buttons=three)
+        self.assertEqual(legacy.status, 200)
+        self.assertEqual(self.ha.calls[1]["service_data"]["data"]["actions"], three)
         two = three[:2]
         with_reply = await self.notify(tag="two-buttons", buttons=two)
         body = await with_reply.json()
-        actions = self.ha.calls[1]["service_data"]["data"]["actions"]
+        actions = self.ha.calls[2]["service_data"]["data"]["actions"]
         self.assertEqual(with_reply.status, 200)
         self.assertEqual([item["action"] for item in actions], ["ONE", "TWO", feedback_button(body["notification_id"])["action"]])
 

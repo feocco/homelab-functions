@@ -1,6 +1,7 @@
 import asyncio
 import html
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -126,16 +127,18 @@ def _chrome(args, cwd):
     )
     try:
         stdout, stderr = proc.communicate(timeout=8)
-        return subprocess.CompletedProcess(proc.args, proc.returncode or 0, stdout, stderr)
     except subprocess.TimeoutExpired:
         proc.kill()
         stdout, stderr = proc.communicate()
-        if "--dump-dom" in args and 'id="probe"' in stdout:
-            return subprocess.CompletedProcess(proc.args, 0, stdout, stderr)
-        screenshot = next((item.split("=", 1)[1] for item in args if item.startswith("--screenshot=")), "")
-        if screenshot and Path(screenshot).stat().st_size > 1000:
-            return subprocess.CompletedProcess(proc.args, 0, stdout, stderr)
-        return subprocess.CompletedProcess(proc.args, 1, stdout, stderr)
+    # Judge the run by what Chrome produced, not its exit code. Headless
+    # Chrome on CI runners exits non-zero after a good dump because it has
+    # no D-Bus session, and some builds never exit at all.
+    if "--dump-dom" in args and 'id="probe"' in stdout:
+        return subprocess.CompletedProcess(proc.args, 0, stdout, stderr)
+    screenshot = next((item.split("=", 1)[1] for item in args if item.startswith("--screenshot=")), "")
+    if screenshot and Path(screenshot).exists() and Path(screenshot).stat().st_size > 1000:
+        return subprocess.CompletedProcess(proc.args, 0, stdout, stderr)
+    return subprocess.CompletedProcess(proc.args, 1, stdout, stderr[-2000:] + "\nSTDOUT:\n" + stdout[-2000:])
 
 
 def test_widget_browser_behavior_and_screenshots():
@@ -218,7 +221,7 @@ def test_widget_browser_behavior_and_screenshots():
             assert result["escaped"] is True
             assert result["fontStillSmall"] != "80px"
 
-            artifacts = Path("/opt/cursor/artifacts")
+            artifacts = Path(os.environ.get("FEEDBACK_WIDGET_ARTIFACTS") or root / "artifacts")
             artifacts.mkdir(parents=True, exist_ok=True)
             widget = f"http://127.0.0.1:{broker_port}/v1/feedback/widget.js"
             (root / "collapsed.html").write_text(

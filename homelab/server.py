@@ -318,16 +318,21 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
                 raise ValidationError(f"{field} must be a non-empty string", field=field)
             validated[field] = value.strip()
 
+    explicit_feedback = "feedback" in payload
     feedback = payload.get("feedback", True)
     if not isinstance(feedback, bool):
         raise ValidationError("feedback must be a boolean", field="feedback")
-    validated["feedback"] = feedback
 
     buttons = payload.get("buttons")
     normalized_buttons: list[dict[str, str]] = []
     if buttons is not None:
         normalized_buttons = validate_buttons(buttons)
         validated["buttons"] = normalized_buttons
+    if not explicit_feedback and len(normalized_buttons) > caller_button_limit(True, normalized_buttons):
+        # Existing callers that already use all three action slots keep
+        # working unchanged; they just do not get the default Reply action.
+        feedback = False
+    validated["feedback"] = feedback
     limit = caller_button_limit(feedback, normalized_buttons)
     if len(normalized_buttons) > limit:
         if feedback:
@@ -858,7 +863,7 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
         )
     except asyncio.TimeoutError:
         if notification_id is not None:
-            ledger.discard_notification(notification_id)
+            ledger.fail_notification(notification_id)
         return error_response(
             HTTPStatus.GATEWAY_TIMEOUT,
             "ha_timeout",
@@ -866,7 +871,7 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
         )
     except HomeAssistantError as exc:
         if notification_id is not None:
-            ledger.discard_notification(notification_id)
+            ledger.fail_notification(notification_id)
         LOGGER.warning("Home Assistant notification failed: %s", exc)
         return error_response(
             HTTPStatus.BAD_GATEWAY,
@@ -876,7 +881,7 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
         )
     except Exception:
         if notification_id is not None:
-            ledger.discard_notification(notification_id)
+            ledger.fail_notification(notification_id)
         raise
 
     return web.json_response(

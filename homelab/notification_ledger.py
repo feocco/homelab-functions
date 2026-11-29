@@ -159,11 +159,17 @@ class NotificationLedger:
             )
         return self.get_notification(notification_id) or {}
 
-    def discard_notification(self, notification_id: int) -> None:
+    def fail_notification(self, notification_id: int) -> None:
+        """Keep the reserved row as an audited failed send.
+
+        The row is reserved before the Home Assistant call so the Reply
+        action can carry its id. A failed send stays in the ledger as
+        `failed` and is never matched to later phone actions.
+        """
         with self._connect() as connection:
             connection.execute(
-                "DELETE FROM notifications WHERE id = ? AND status = 'pending'",
-                (notification_id,),
+                "UPDATE notifications SET status = 'failed', updated_at = ? WHERE id = ? AND status = 'pending'",
+                (utc_now(), notification_id),
             )
 
     def record_action(self, action_event: dict[str, Any]) -> dict[str, Any]:
@@ -345,7 +351,7 @@ class NotificationLedger:
     ) -> int | None:
         if not tag:
             return None
-        clauses = ["tag = ?"]
+        clauses = ["tag = ?", "status != 'failed'"]
         params: list[Any] = [tag]
         if group:
             clauses.append("group_name = ?")
