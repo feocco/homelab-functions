@@ -70,6 +70,7 @@ class HomelabFunctionsClient:
         group: str | None = None,
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
+        feedback: bool = True,
     ) -> dict[str, Any]:
         """Send a mobile notification to Joe."""
 
@@ -82,6 +83,7 @@ class HomelabFunctionsClient:
                 "group": group,
                 "url": url,
                 "buttons": buttons,
+                "feedback": feedback,
             },
         )
 
@@ -94,6 +96,7 @@ class HomelabFunctionsClient:
         group: str | None = None,
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
+        feedback: bool = True,
     ) -> dict[str, Any]:
         """Send a mobile notification to Jess."""
 
@@ -106,6 +109,7 @@ class HomelabFunctionsClient:
                 "group": group,
                 "url": url,
                 "buttons": buttons,
+                "feedback": feedback,
             },
         )
 
@@ -142,6 +146,87 @@ class HomelabFunctionsClient:
                 "group": group,
                 "reply_text": reply_text,
                 "event": event,
+            },
+        )
+
+    def submit_feedback(
+        self,
+        text: str,
+        kind: str,
+        service: str,
+        surface: str | None = None,
+        page: str | None = None,
+        route: str | None = None,
+        item_id: str | None = None,
+        notification_id: int | None = None,
+        app_version: str | None = None,
+        app_commit: str | None = None,
+        user_agent: str | None = None,
+        attachment_ref: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Record free-text feedback from a notification, UI, or voice client."""
+
+        return self.call(
+            "submit_feedback",
+            {
+                "text": text,
+                "kind": kind,
+                "service": service,
+                "surface": surface,
+                "page": page,
+                "route": route,
+                "item_id": item_id,
+                "notification_id": notification_id,
+                "app_version": app_version,
+                "app_commit": app_commit,
+                "user_agent": user_agent,
+                "attachment_ref": attachment_ref,
+                "idempotency_key": idempotency_key,
+            },
+        )
+
+    def list_feedback(
+        self,
+        *,
+        limit: int = ACCESS_VECTOR.get("list_feedback").parameter("limit").default,
+        kind: str | None = None,
+        service: str | None = None,
+        notification_id: int | None = None,
+    ) -> dict[str, Any]:
+        """List feedback records with delivery status and actions."""
+
+        return self.call(
+            "list_feedback",
+            {
+                "limit": limit,
+                "kind": kind,
+                "service": service,
+                "notification_id": notification_id,
+            },
+        )
+
+    def get_feedback(self, feedback_id: int) -> dict[str, Any]:
+        """Get one feedback record with delivery status and actions."""
+
+        return self.call("get_feedback", {"feedback_id": feedback_id})
+
+    def record_feedback_action(
+        self,
+        feedback_id: int,
+        action: str,
+        url: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a triage action for one feedback record."""
+
+        return self.call(
+            "record_feedback_action",
+            {
+                "feedback_id": feedback_id,
+                "action": action,
+                "url": url,
+                "note": note,
             },
         )
 
@@ -332,6 +417,7 @@ def notify_joe(
     group: str | None = None,
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
+    feedback: bool = True,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -345,6 +431,7 @@ def notify_joe(
         group=group,
         url=url,
         buttons=buttons,
+        feedback=feedback,
     )
 
 
@@ -356,6 +443,7 @@ def notify_jess(
     group: str | None = None,
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
+    feedback: bool = True,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -369,6 +457,7 @@ def notify_jess(
         group=group,
         url=url,
         buttons=buttons,
+        feedback=feedback,
     )
 
 
@@ -391,6 +480,96 @@ def record_notification_action(
         group=group,
         reply_text=reply_text,
         event=event,
+    )
+
+
+def submit_feedback(
+    text: str,
+    kind: str,
+    service: str,
+    *,
+    surface: str | None = None,
+    page: str | None = None,
+    route: str | None = None,
+    item_id: str | None = None,
+    notification_id: int | None = None,
+    app_version: str | None = None,
+    app_commit: str | None = None,
+    user_agent: str | None = None,
+    attachment_ref: str | None = None,
+    idempotency_key: str | None = None,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Record free-text feedback from a notification, UI, or voice client."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).submit_feedback(
+        text,
+        kind,
+        service,
+        surface=surface,
+        page=page,
+        route=route,
+        item_id=item_id,
+        notification_id=notification_id,
+        app_version=app_version,
+        app_commit=app_commit,
+        user_agent=user_agent,
+        attachment_ref=attachment_ref,
+        idempotency_key=idempotency_key,
+    )
+
+
+def list_feedback(
+    *,
+    limit: int = ACCESS_VECTOR.get("list_feedback").parameter("limit").default,
+    kind: str | None = None,
+    service: str | None = None,
+    notification_id: int | None = None,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """List feedback records with delivery status and actions."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).list_feedback(
+        limit=limit,
+        kind=kind,
+        service=service,
+        notification_id=notification_id,
+    )
+
+
+def get_feedback(
+    feedback_id: int,
+    *,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Get one feedback record with delivery status and actions."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).get_feedback(feedback_id)
+
+
+def record_feedback_action(
+    feedback_id: int,
+    action: str,
+    *,
+    url: str | None = None,
+    note: str | None = None,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Record a triage action for one feedback record."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).record_feedback_action(
+        feedback_id,
+        action,
+        url=url,
+        note=note,
     )
 
 

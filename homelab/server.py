@@ -25,6 +25,24 @@ from .access import (
 )
 from .action_recorder import NotificationActionRecorder
 from .docs_page import DOCS_HEADERS, service_docs_html
+from .feedback import (
+    FEEDBACK_WEBHOOK_KEY_ENV,
+    FEEDBACK_WEBHOOK_URL_ENV,
+    FeedbackRejected,
+    apply_feedback_button,
+    attempt_timeout,
+    caller_button_limit,
+    deliver_feedback,
+    feedback_action_from_payload,
+    feedback_fields_from_payload,
+    is_feedback_action,
+    notification_feedback_fields,
+    notification_id_from_action,
+    origin_allowed,
+    post_feedback_webhook,
+    widget_javascript,
+)
+from .feedback_ledger import FeedbackLedger
 from .home_assistant import HomeAssistantConfig
 from .notification_ledger import NotificationLedger
 from .pebble import (
@@ -92,6 +110,8 @@ class Config:
     grok_pebble_webhook_key: str = ""
     grok_pebble_work_webhook_url: str = ""
     grok_pebble_work_webhook_key: str = ""
+    grok_feedback_webhook_url: str = ""
+    grok_feedback_webhook_key: str = ""
     xai_api_key: str = ""
     xai_stt_model: str = DEFAULT_STT_MODEL
     pebble_ledger_path: str = "/app/data/pebble-events.sqlite3"
@@ -143,6 +163,8 @@ class Config:
             grok_pebble_webhook_key=os.environ.get("GROK_PEBBLE_WEBHOOK_KEY", ""),
             grok_pebble_work_webhook_url=os.environ.get("GROK_PEBBLE_WORK_WEBHOOK_URL", "").strip(),
             grok_pebble_work_webhook_key=os.environ.get("GROK_PEBBLE_WORK_WEBHOOK_KEY", "").strip(),
+            grok_feedback_webhook_url=os.environ.get(FEEDBACK_WEBHOOK_URL_ENV, "").strip(),
+            grok_feedback_webhook_key=os.environ.get(FEEDBACK_WEBHOOK_KEY_ENV, "").strip(),
             xai_api_key=os.environ.get("XAI_API_KEY", ""),
             xai_stt_model=os.environ.get("XAI_STT_MODEL") or DEFAULT_STT_MODEL,
             pebble_ledger_path=os.environ.get(
@@ -296,9 +318,25 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
                 raise ValidationError(f"{field} must be a non-empty string", field=field)
             validated[field] = value.strip()
 
+    feedback = payload.get("feedback", True)
+    if not isinstance(feedback, bool):
+        raise ValidationError("feedback must be a boolean", field="feedback")
+    validated["feedback"] = feedback
+
     buttons = payload.get("buttons")
+    normalized_buttons: list[dict[str, str]] = []
     if buttons is not None:
-        validated["buttons"] = validate_buttons(buttons)
+        normalized_buttons = validate_buttons(buttons)
+        validated["buttons"] = normalized_buttons
+    limit = caller_button_limit(feedback, normalized_buttons)
+    if len(normalized_buttons) > limit:
+        if feedback:
+            raise ValidationError(
+                "feedback uses one of the 3 Home Assistant action slots; "
+                "pass at most 2 buttons or set feedback to false",
+                field="buttons",
+            )
+        raise ValidationError(f"buttons must contain at most {MAX_BUTTONS} items", field="buttons")
 
     return validated
 
@@ -491,6 +529,16 @@ def service_openapi() -> dict[str, Any]:
                     },
                 }
             },
+            "/v1/feedback/widget.js": {
+                "get": {
+                    "summary": "Feedback widget script",
+                    "description": (
+                        "Public script. It contains no broker token. "
+                        "POST /v1/feedback still requires the bearer token."
+                    ),
+                    "responses": {"200": {"description": "JavaScript feedback widget"}},
+                }
+            },
         },
     }
     for operation in ACCESS_VECTOR:
@@ -505,6 +553,9 @@ def service_openapi() -> dict[str, Any]:
 CONFIG_KEY = web.AppKey("config", Config)
 HA_CLIENT_KEY = web.AppKey("ha_client", HomeAssistantClient)
 LEDGER_KEY = web.AppKey("notification_ledger", NotificationLedger)
+FEEDBACK_LEDGER_KEY = web.AppKey("feedback_ledger", FeedbackLedger)
+FEEDBACK_POSTER_KEY = web.AppKey("feedback_poster", object)
+FEEDBACK_SLEEP_KEY = web.AppKey("feedback_sleep", object)
 ACTION_RECORDER_KEY = web.AppKey("notification_action_recorder", NotificationActionRecorder)
 ACTION_RECORDER_TASK_KEY = web.AppKey("notification_action_recorder_task", asyncio.Task[None])
 PEBBLE_STATE_KEY = web.AppKey("pebble_state", dict)
@@ -527,8 +578,42 @@ def _bearer_protected(handler):
     return protected
 
 
+def _is_feedback_api(path: str) -> bool:
+    if path == "/v1/feedback/widget.js":
+        return False
+    return path == "/v1/feedback" or path.startswith("/v1/feedback/")
+
+
+def _apply_feedback_cors(request: web.Request, response: web.StreamResponse) -> web.StreamResponse:
+    origin = request.headers.get("Origin")
+    if origin_allowed(origin):
+        response.headers["Access-Control-Allow-Origin"] = origin or ""
+        response.headers["Vary"] = "Origin"
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Idempotency-Key"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    return response
+
+
+@web.middleware
+async def feedback_cors_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    if request.method == "OPTIONS" and _is_feedback_api(request.path):
+        if not origin_allowed(request.headers.get("Origin")):
+            return web.Response(status=403, text="origin not allowed")
+        return _apply_feedback_cors(request, web.Response(status=204))
+    response = await handler(request)
+    if _is_feedback_api(request.path):
+        return _apply_feedback_cors(request, response)
+    return response
+
+
 def _register_public_routes(app: web.Application) -> None:
-    handlers = {"/health": health, "/docs": docs, "/openapi.json": openapi}
+    handlers = {
+        "/health": health,
+        "/docs": docs,
+        "/openapi.json": openapi,
+        "/v1/feedback/widget.js": feedback_widget,
+    }
     declared = {endpoint.path for endpoint in PUBLIC_ENDPOINTS}
     if set(handlers) != declared:
         raise RuntimeError("Public handlers do not match PUBLIC_ENDPOINTS")
@@ -542,6 +627,10 @@ def _register_protected_routes(app: web.Application) -> None:
         "notify_jess": notify_jess,
         "list_notifications": list_notifications,
         "record_notification_action": record_notification_action,
+        "submit_feedback": submit_feedback,
+        "list_feedback": list_feedback,
+        "get_feedback": get_feedback,
+        "record_feedback_action": record_feedback_action,
         "get_service_catalog": catalog_services,
         "get_smoke_signal_targets": smoke_signal_targets,
         "record_workflow_report": record_workflow_report,
@@ -573,20 +662,30 @@ def create_app(
     *,
     pebble_forwarder: Any | None = None,
     pebble_transcriber: Any | None = None,
+    feedback_poster: Any | None = None,
+    feedback_sleep: Any | None = None,
 ) -> web.Application:
     install_secret_redaction(
         config.homelab_functions_token,
         config.pebble_ring_token,
         config.grok_pebble_webhook_key,
         config.grok_pebble_work_webhook_key,
+        config.grok_feedback_webhook_key,
         config.xai_api_key,
         config.ha_long_lived_token,
     )
     prepare_pebble_storage(config.pebble_ledger_path, config.pebble_audio_dir)
-    app = web.Application()
+    app = web.Application(middlewares=[feedback_cors_middleware])
     app[CONFIG_KEY] = config
     app[HA_CLIENT_KEY] = ha_client or HomeAssistantClient(config)
     app[LEDGER_KEY] = ledger or NotificationLedger(config.notification_ledger_path)
+    app[FEEDBACK_LEDGER_KEY] = FeedbackLedger(config.notification_ledger_path)
+    app[FEEDBACK_POSTER_KEY] = feedback_poster or post_feedback_webhook
+    app[FEEDBACK_SLEEP_KEY] = feedback_sleep or asyncio.sleep
+
+    async def on_recorded(event: dict[str, Any], result: dict[str, Any]) -> None:
+        await _capture_recorded_reply(app, event, result)
+
     if config.notification_action_recorder_enabled:
         app[ACTION_RECORDER_KEY] = NotificationActionRecorder(
             app[LEDGER_KEY],
@@ -595,6 +694,7 @@ def create_app(
                 ha_long_lived_token=config.ha_long_lived_token,
                 request_timeout_seconds=config.request_timeout_seconds,
             ),
+            on_recorded=on_recorded,
         )
         app.on_startup.append(start_action_recorder)
         app.on_cleanup.append(stop_action_recorder)
@@ -719,28 +819,36 @@ async def health(request: web.Request) -> web.Response:
 
 async def notify_joe(request: web.Request) -> web.Response:
     config = request.app[CONFIG_KEY]
-    return await notify_recipient(request, config.ha_notify_joe_service)
+    return await notify_recipient(request, config.ha_notify_joe_service, recipient="joe")
 
 
 async def notify_jess(request: web.Request) -> web.Response:
     config = request.app[CONFIG_KEY]
-    return await notify_recipient(request, config.ha_notify_jess_service)
+    return await notify_recipient(request, config.ha_notify_jess_service, recipient="jess")
 
 
-async def notify_recipient(request: web.Request, notify_service: str) -> web.Response:
+async def notify_recipient(request: web.Request, notify_service: str, *, recipient: str) -> web.Response:
+    ledger = request.app[LEDGER_KEY]
+    notification_id: int | None = None
     try:
         payload = await request.json()
         notification = validate_notification_payload(payload)
+        notification["recipient"] = recipient
+        notification["notify_service"] = notify_service
+        notification_id = ledger.begin_notification(notification)
+        notification = apply_feedback_button(notification, notification_id)
         service_data = build_service_data(notification)
         context_id = await request.app[HA_CLIENT_KEY].send_notification(
             service_data,
             notify_service=notify_service,
         )
-        notification_record = request.app[LEDGER_KEY].record_sent(
+        notification_record = ledger.finish_notification(
+            notification_id,
             notification,
             service_data,
             ha_context_id=context_id,
         )
+        notification_id = None
     except ValidationError as exc:
         return error_response(
             HTTPStatus.BAD_REQUEST,
@@ -749,12 +857,16 @@ async def notify_recipient(request: web.Request, notify_service: str) -> web.Res
             detail=exc.field,
         )
     except asyncio.TimeoutError:
+        if notification_id is not None:
+            ledger.discard_notification(notification_id)
         return error_response(
             HTTPStatus.GATEWAY_TIMEOUT,
             "ha_timeout",
             "Timed out calling Home Assistant",
         )
     except HomeAssistantError as exc:
+        if notification_id is not None:
+            ledger.discard_notification(notification_id)
         LOGGER.warning("Home Assistant notification failed: %s", exc)
         return error_response(
             HTTPStatus.BAD_GATEWAY,
@@ -762,6 +874,10 @@ async def notify_recipient(request: web.Request, notify_service: str) -> web.Res
             "Home Assistant rejected the notification request",
             detail=str(exc),
         )
+    except Exception:
+        if notification_id is not None:
+            ledger.discard_notification(notification_id)
+        raise
 
     return web.json_response(
         {
@@ -782,6 +898,9 @@ async def list_notifications(request: web.Request) -> web.Response:
         group=optional_query_string(request.query.get("group")),
         tag=optional_query_string(request.query.get("tag")),
     )
+    feedback_ledger = request.app[FEEDBACK_LEDGER_KEY]
+    for notification in notifications:
+        notification["feedback"] = feedback_ledger.for_notification(notification["id"])
     return web.json_response({"notifications": notifications})
 
 
@@ -797,8 +916,227 @@ async def record_notification_action(request: web.Request) -> web.Response:
             detail=exc.field,
         )
 
+    parsed_id = notification_id_from_action(action_event["action"])
+    if parsed_id is not None:
+        action_event["notification_id"] = parsed_id
     result = request.app[LEDGER_KEY].record_action(action_event)
+    feedback = await _capture_reply_fields(request.app, action_event, result.get("notification_id"))
+    if feedback is not None:
+        result["feedback_id"] = feedback["id"]
+        result["delivery"] = feedback["delivery"]
     return web.json_response(result)
+
+
+async def feedback_widget(_request: web.Request) -> web.Response:
+    return web.Response(
+        text=widget_javascript(),
+        content_type="application/javascript",
+        charset="utf-8",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+async def submit_feedback(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        idempotency_key = _idempotency_header(request) or None
+        fields = feedback_fields_from_payload(payload, user_agent=request.headers.get("User-Agent"))
+        if idempotency_key is not None:
+            fields["idempotency_key"] = idempotency_key
+        if fields["kind"] == "notification":
+            notification = request.app[LEDGER_KEY].get_notification(fields["notification_id"])
+            if notification is None:
+                raise FeedbackRejected("notification_id was not found", field="notification_id")
+            fields["notification_title"] = notification["title"]
+            fields["notification_body"] = notification["message"]
+            fields["who"] = (notification.get("payload") or {}).get("recipient")
+            tags = []
+            if notification.get("tag"):
+                tags.append(notification["tag"])
+            if notification.get("group") and notification["group"] not in tags:
+                tags.append(notification["group"])
+            fields["tags"] = tags
+    except FeedbackRejected as exc:
+        return _feedback_error(exc)
+    except ValidationError as exc:
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc), detail=exc.field)
+
+    try:
+        record, created = request.app[FEEDBACK_LEDGER_KEY].create(fields)
+    except FeedbackRejected as exc:
+        return _feedback_error(exc)
+    if not created and record["text"] != fields["text"]:
+        return error_response(
+            HTTPStatus.CONFLICT,
+            "idempotency_conflict",
+            "Idempotency key was already used",
+            detail="idempotency_key",
+        )
+    record = await _deliver_record(request.app, record)
+    return web.json_response(
+        {"status": "recorded", "created": created, "feedback_id": record["id"], "feedback": record}
+    )
+
+
+async def list_feedback(request: web.Request) -> web.Response:
+    limit = parse_limit(
+        request.query.get("limit"),
+        default=ACCESS_VECTOR.get("list_feedback").parameter("limit").default,
+    )
+    kind = optional_query_string(request.query.get("kind"))
+    if kind is not None and kind not in {"notification", "ui", "voice"}:
+        return error_response(
+            HTTPStatus.BAD_REQUEST,
+            "invalid_request",
+            "kind must be notification, ui, or voice",
+            detail="kind",
+        )
+    notification_id = request.query.get("notification_id")
+    parsed_id = None
+    if notification_id is not None and notification_id.strip():
+        try:
+            parsed_id = int(notification_id)
+        except ValueError:
+            return error_response(
+                HTTPStatus.BAD_REQUEST,
+                "invalid_request",
+                "notification_id must be an integer",
+                detail="notification_id",
+            )
+    records = request.app[FEEDBACK_LEDGER_KEY].list_feedback(
+        limit=limit,
+        kind=kind,
+        service=optional_query_string(request.query.get("service")),
+        notification_id=parsed_id,
+    )
+    return web.json_response({"feedback": records})
+
+
+async def get_feedback(request: web.Request) -> web.Response:
+    try:
+        feedback_id = int(request.match_info["feedback_id"])
+    except ValueError:
+        return error_response(
+            HTTPStatus.BAD_REQUEST,
+            "invalid_request",
+            "feedback_id must be an integer",
+            detail="feedback_id",
+        )
+    record = request.app[FEEDBACK_LEDGER_KEY].get(feedback_id)
+    if record is None:
+        return error_response(HTTPStatus.NOT_FOUND, "not_found", "Feedback not found", detail="feedback_id")
+    return web.json_response({"feedback": record})
+
+
+async def record_feedback_action(request: web.Request) -> web.Response:
+    try:
+        feedback_id = int(request.match_info["feedback_id"])
+    except ValueError:
+        return error_response(
+            HTTPStatus.BAD_REQUEST,
+            "invalid_request",
+            "feedback_id must be an integer",
+            detail="feedback_id",
+        )
+    if request.app[FEEDBACK_LEDGER_KEY].get(feedback_id) is None:
+        return error_response(HTTPStatus.NOT_FOUND, "not_found", "Feedback not found", detail="feedback_id")
+    try:
+        payload = await request.json()
+        action = feedback_action_from_payload(payload)
+    except FeedbackRejected as exc:
+        return _feedback_error(exc)
+    stored, duplicate = request.app[FEEDBACK_LEDGER_KEY].add_action(
+        feedback_id,
+        action=str(action["action"]),
+        url=action["url"],
+        note=action["note"],
+    )
+    return web.json_response(
+        {
+            "status": "recorded",
+            "duplicate": duplicate,
+            "feedback_id": feedback_id,
+            "action_id": stored["id"],
+            "action": stored,
+        }
+    )
+
+
+def _feedback_error(exc: FeedbackRejected) -> web.Response:
+    status = HTTPStatus.CONFLICT if exc.status == 409 else HTTPStatus.BAD_REQUEST
+    code = "idempotency_conflict" if exc.status == 409 else "invalid_request"
+    return error_response(status, code, str(exc), detail=exc.field)
+
+
+def _idempotency_header(request: web.Request) -> str | None:
+    value = request.headers.get("Idempotency-Key")
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 200:
+        raise FeedbackRejected("Idempotency-Key must be a short non-empty string", field="idempotency_key")
+    return cleaned
+
+
+async def _deliver_record(app: web.Application, record: dict[str, Any]) -> dict[str, Any]:
+    delivery = record.get("delivery") or {}
+    if delivery.get("status") == "delivered":
+        return record
+    config = app[CONFIG_KEY]
+    updated = await deliver_feedback(
+        url=config.grok_feedback_webhook_url,
+        key=config.grok_feedback_webhook_key,
+        record=record,
+        poster=app[FEEDBACK_POSTER_KEY],
+        sleep=app[FEEDBACK_SLEEP_KEY],
+        timeout=attempt_timeout(config.request_timeout_seconds),
+    )
+    return app[FEEDBACK_LEDGER_KEY].set_delivery(record["id"], updated) or record
+
+
+async def _capture_reply_fields(
+    app: web.Application,
+    action_event: dict[str, Any],
+    notification_id: int | None,
+) -> dict[str, Any] | None:
+    action = action_event.get("action")
+    if not isinstance(action, str) or not is_feedback_action(action):
+        return None
+    text = action_event.get("reply_text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    resolved_id = notification_id if isinstance(notification_id, int) else notification_id_from_action(action)
+    if resolved_id is None:
+        return None
+    notification = app[LEDGER_KEY].get_notification(resolved_id)
+    if notification is None:
+        return None
+    fields = notification_feedback_fields(notification, text.strip())
+    record, created = app[FEEDBACK_LEDGER_KEY].create(fields)
+    if not created and record.get("delivery", {}).get("status") == "delivered":
+        return record
+    return await _deliver_record(app, record)
+
+
+async def _capture_recorded_reply(
+    app: web.Application,
+    event: dict[str, Any],
+    result: dict[str, Any],
+) -> None:
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return
+    action = data.get("action")
+    if not isinstance(action, str):
+        return
+    action_event: dict[str, Any] = {"action": action.strip(), "notification_id": result.get("notification_id")}
+    reply = data.get("reply_text")
+    if isinstance(reply, str):
+        action_event["reply_text"] = reply.strip()
+    await _capture_reply_fields(app, action_event, result.get("notification_id"))
 
 
 async def catalog_services(request: web.Request) -> web.Response:

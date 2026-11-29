@@ -23,3 +23,6 @@ homelab-functions-mcp = "homelab.mcp_server:main"
 
 [tool.setuptools.packages.find]
 include = ["homelab*"]
+
+[tool.setuptools.package-data]
+homelab = ["feedback_widget.js"]

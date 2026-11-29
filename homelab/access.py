@@ -15,6 +15,12 @@ _MISSING = _Missing()
 _STRING: dict[str, Any] = {"type": "string"}
 _INTEGER: dict[str, Any] = {"type": "integer"}
 _OBJECT: dict[str, Any] = {"type": "object"}
+_BOOLEAN: dict[str, Any] = {"type": "boolean"}
+_FEEDBACK_KIND: dict[str, Any] = {"type": "string", "enum": ["notification", "ui", "voice"]}
+_FEEDBACK_ACTION: dict[str, Any] = {
+    "type": "string",
+    "enum": ["triaged", "pr_opened", "deployed", "declined"],
+}
 _BUTTONS: dict[str, Any] = {
     "type": "array",
     "maxItems": 3,
@@ -230,6 +236,11 @@ PUBLIC_ENDPOINTS: tuple[PublicEndpoint, ...] = (
     PublicEndpoint("GET", "/health", "Report service health and notification recorder status."),
     PublicEndpoint("GET", "/docs", "This reference page."),
     PublicEndpoint("GET", "/openapi.json", "OpenAPI 3.1 document for every protected action."),
+    PublicEndpoint(
+        "GET",
+        "/v1/feedback/widget.js",
+        "Dependency-free feedback button. The script contains no broker token.",
+    ),
 )
 
 ERROR_RESPONSE_SCHEMA: Mapping[str, Any] = freeze(
@@ -265,7 +276,8 @@ ACCESS_VECTOR = AccessVector(
             path="/v1/notify/joe",
             summary="Send a mobile notification to Joe",
             description=(
-                "Send a mobile notification through the configured Home Assistant service for Joe."
+                "Send a mobile notification through the configured Home Assistant service for Joe. "
+                "A Reply text input is included unless feedback is false."
             ),
             domain="Notifications",
             parameters=(
@@ -275,6 +287,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("group", "body", _STRING),
                 _param("url", "body", _STRING),
                 _param("buttons", "body", _BUTTONS),
+                _param("feedback", "body", _BOOLEAN, default=True),
             ),
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),
@@ -289,7 +302,8 @@ ACCESS_VECTOR = AccessVector(
             path="/v1/notify/jess",
             summary="Send a mobile notification to Jess",
             description=(
-                "Send a mobile notification through the configured Home Assistant service for Jess."
+                "Send a mobile notification through the configured Home Assistant service for Jess. "
+                "A Reply text input is included unless feedback is false."
             ),
             domain="Notifications",
             parameters=(
@@ -299,6 +313,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("group", "body", _STRING),
                 _param("url", "body", _STRING),
                 _param("buttons", "body", _BUTTONS),
+                _param("feedback", "body", _BOOLEAN, default=True),
             ),
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),
@@ -338,6 +353,79 @@ ACCESS_VECTOR = AccessVector(
                 _param("event", "body", _OBJECT),
             ),
             errors=_documented_errors(AccessError("400", "Invalid request")),
+        ),
+        AccessOperation(
+            operation_id="submit_feedback",
+            method="POST",
+            path="/v1/feedback",
+            summary="Record feedback",
+            description="Record free-text feedback from a notification, a tailnet UI, or a voice client.",
+            domain="Feedback",
+            parameters=(
+                _param("text", "body", _STRING, required=True),
+                _param("kind", "body", _FEEDBACK_KIND, required=True),
+                _param("service", "body", _STRING, required=True),
+                _param("surface", "body", _STRING),
+                _param("page", "body", _STRING),
+                _param("route", "body", _STRING),
+                _param("item_id", "body", _STRING),
+                _param("notification_id", "body", _INTEGER),
+                _param("app_version", "body", _STRING),
+                _param("app_commit", "body", _STRING),
+                _param("user_agent", "body", _STRING),
+                _param("attachment_ref", "body", _STRING),
+                _param("idempotency_key", "body", _STRING),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("409", "Idempotency key was already used"),
+            ),
+        ),
+        AccessOperation(
+            operation_id="list_feedback",
+            method="GET",
+            path="/v1/feedback",
+            summary="List feedback records",
+            description="List feedback records with delivery status and actions.",
+            domain="Feedback",
+            parameters=(
+                _param("limit", "query", _INTEGER, default=50),
+                _param("kind", "query", _FEEDBACK_KIND),
+                _param("service", "query", _STRING),
+                _param("notification_id", "query", _INTEGER),
+            ),
+            errors=_documented_errors(AccessError("400", "Invalid limit")),
+        ),
+        AccessOperation(
+            operation_id="get_feedback",
+            method="GET",
+            path="/v1/feedback/{feedback_id}",
+            summary="Get one feedback record",
+            description="Get one feedback record with delivery status and actions.",
+            domain="Feedback",
+            parameters=(_param("feedback_id", "path", _INTEGER, required=True),),
+            errors=_documented_errors(
+                AccessError("400", "Invalid feedback id"),
+                AccessError("404", "Feedback not found"),
+            ),
+        ),
+        AccessOperation(
+            operation_id="record_feedback_action",
+            method="POST",
+            path="/v1/feedback/{feedback_id}/actions",
+            summary="Record a feedback action",
+            description="Record a triage action for one feedback record.",
+            domain="Feedback",
+            parameters=(
+                _param("feedback_id", "path", _INTEGER, required=True),
+                _param("action", "body", _FEEDBACK_ACTION, required=True),
+                _param("url", "body", _STRING),
+                _param("note", "body", _STRING),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("404", "Feedback not found"),
+            ),
         ),
         AccessOperation(
             operation_id="get_service_catalog",

@@ -98,6 +98,74 @@ class NotificationLedger:
 
         return self.get_notification(notification_id) or {}
 
+    def begin_notification(self, notification: dict[str, Any]) -> int:
+        timestamp = utc_now()
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO notifications (
+                    created_at, updated_at, status, title, message, tag, group_name,
+                    url, ha_context_id, payload_json, service_data_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    timestamp,
+                    timestamp,
+                    "pending",
+                    notification["title"],
+                    notification["message"],
+                    notification.get("tag"),
+                    notification.get("group"),
+                    notification.get("url"),
+                    None,
+                    stable_json(notification),
+                    stable_json({}),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def finish_notification(
+        self,
+        notification_id: int,
+        notification: dict[str, Any],
+        service_data: dict[str, Any],
+        *,
+        ha_context_id: str | None,
+    ) -> dict[str, Any]:
+        timestamp = utc_now()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE notifications
+                SET updated_at = ?, status = ?, title = ?, message = ?, tag = ?,
+                    group_name = ?, url = ?, ha_context_id = ?, payload_json = ?,
+                    service_data_json = ?
+                WHERE id = ?
+                """,
+                (
+                    timestamp,
+                    "sent",
+                    notification["title"],
+                    notification["message"],
+                    notification.get("tag"),
+                    notification.get("group"),
+                    notification.get("url"),
+                    ha_context_id,
+                    stable_json(notification),
+                    stable_json(service_data),
+                    notification_id,
+                ),
+            )
+        return self.get_notification(notification_id) or {}
+
+    def discard_notification(self, notification_id: int) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "DELETE FROM notifications WHERE id = ? AND status = 'pending'",
+                (notification_id,),
+            )
+
     def record_action(self, action_event: dict[str, Any]) -> dict[str, Any]:
         timestamp = utc_now()
         tag = action_event.get("tag")
@@ -107,7 +175,11 @@ class NotificationLedger:
         if existing is not None:
             return existing
 
-        notification_id = self._latest_matching_notification_id(tag=tag, group=group)
+        explicit = action_event.get("notification_id")
+        if isinstance(explicit, int) and explicit > 0 and self.get_notification(explicit) is not None:
+            notification_id = explicit
+        else:
+            notification_id = self._latest_matching_notification_id(tag=tag, group=group)
 
         with self._connect() as connection:
             cursor = connection.execute(
