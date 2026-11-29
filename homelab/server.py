@@ -149,6 +149,7 @@ class Config:
     second_eye_repo_allowlist: str = ""
     catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
     catchup_voice_id: str = "eve"
+    proxy_secret: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -213,6 +214,7 @@ class Config:
                 "CATCHUP_PUBLIC_BASE_URL", "https://homelab-functions.home.feocco.com"
             ).rstrip("/"),
             catchup_voice_id=os.environ.get("CATCHUP_VOICE_ID", "eve").strip() or "eve",
+            proxy_secret=os.environ.get("HOMELAB_FUNCTIONS_PROXY_SECRET", "").strip(),
         )
 
 
@@ -787,6 +789,7 @@ def create_app(
         config.grok_feedback_webhook_key,
         config.xai_api_key,
         config.ha_long_lived_token,
+        config.proxy_secret,
     )
     app[CATCHUP_KEY] = Catchup(
         app,
@@ -1098,6 +1101,18 @@ def _listen_not_found() -> web.Response:
     )
 
 
+# A shorter value is a placeholder or a mistake, never a real proxy secret.
+MIN_PROXY_SECRET_LENGTH = 32
+
+
+def _came_through_caddy(request: web.Request) -> bool:
+    secret = request.app[CONFIG_KEY].proxy_secret
+    if len(secret) < MIN_PROXY_SECRET_LENGTH:
+        return False
+    sent = request.headers.get(IDP_GATED_ENDPOINTS[0].proxy_auth_header, "")
+    return hmac.compare_digest(sent.encode(), secret.encode())
+
+
 async def catchup_audio(request: web.Request) -> web.StreamResponse:
     catchup = request.app[CATCHUP_KEY]
     client = _listen_client(request)
@@ -1108,9 +1123,13 @@ async def catchup_audio(request: web.Request) -> web.StreamResponse:
             status=HTTPStatus.TOO_MANY_REQUESTS.value,
             headers={**_LISTEN_HEADERS, "Retry-After": str(int(catchup.not_found.window_seconds))},
         )
-    # Fail closed (ADR 0002): no Authentik identity means 401 before any token
-    # lookup, so the answer says nothing about the token.
-    if not request.headers.get(IDP_GATED_ENDPOINTS[0].identity_header, "").strip():
+    # Fail closed (ADR 0002, HL-SEC-011): without Caddy's proxy secret the
+    # identity header may be forged, and without an identity nobody signed in.
+    # Both answer 401 before any token lookup, so the answer says nothing about
+    # the token.
+    if not _came_through_caddy(request) or not request.headers.get(
+        IDP_GATED_ENDPOINTS[0].identity_header, ""
+    ).strip():
         catchup.not_found.record_miss(client, now)
         return web.json_response(
             {"error": {"code": "unauthorized", "message": "Sign in required"}},

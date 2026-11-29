@@ -262,14 +262,20 @@ class IdpGatedEndpoint:
     """A browser route that Caddy puts behind Authentik forward auth.
 
     It lives outside `/v1`, because homelab-config bypasses forward auth for
-    `/v1/*` (bearer APIs). The handler also requires the identity header that
-    Caddy copies from Authentik, so a request that skipped Caddy is refused.
+    `/v1/*` (bearer APIs). The app port is also reachable without Caddy
+    (tailscale-serve :8091 and host.docker.internal:8091), where a caller can
+    send any `X-Authentik-*` header it likes. So the handler first compares
+    `proxy_auth_header` in constant time with HOMELAB_FUNCTIONS_PROXY_SECRET,
+    which only Caddy's authenticated handle sets after forward auth, and only
+    then trusts `identity_header`. Either check failing, or the secret being
+    unset, answers 401 (HL-SEC-011).
     """
 
     method: str
     path: str
     summary: str
     identity_header: str = "X-Authentik-Username"
+    proxy_auth_header: str = "X-Homelab-Proxy-Auth"
 
 
 IDP_GATED_ENDPOINTS: tuple[IdpGatedEndpoint, ...] = (
