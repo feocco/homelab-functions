@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source="${BASH_SOURCE[0]}"
+while [[ -L "${source}" ]]; do
+  dir="$(cd "$(dirname "${source}")" && pwd)"
+  link="$(readlink "${source}")"
+  [[ "${link}" == /* ]] && source="${link}" || source="${dir}/${link}"
+done
+root="$(cd "$(dirname "${source}")/.." && pwd)"
+cd "${root}"
+exec python3 "${root}/.cursor/hooks/pre-pr-gate" --pre-push

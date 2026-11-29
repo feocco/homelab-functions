@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": ".cursor/hooks/pre-pr-gate",
+        "matcher": "git|gh",
+        "failClosed": true,
+        "timeout": 900
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": ".cursor/hooks/pre-pr-gate",
+        "matcher": "^(Shell|ManagePullRequest|CreatePullRequest|MCP:.*pull_request.*)$",
+        "failClosed": true,
+        "timeout": 900
+      }
+    ]
+  }
+}

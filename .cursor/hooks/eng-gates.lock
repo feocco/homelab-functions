@@ -1,0 +1,10 @@
+source feocco/eng-gates
+ref hooks-v1.0.0
+commit c7e710ab87c16641c31b58a4f424c15e2bff0ffd
+file 7a2408a1077df90bf22318801433fa8c223c9ef40419a7e3d1c872aa87210431 .cursor/hooks.json
+file 2b4316ea85a27f6e5c01afb433fa8fcde8fba2b88faeb440cbb2cccf1d8997a1 .cursor/hooks/check-hook-pin
+file ab741ad893f152538c224d2d0a91a55a7885f381c788b4b51b6e45efe4874689 .cursor/hooks/pre-pr-gate
+file b733431b8eb6dd171bad8459cc75bd756158342cc3e8cb080e4e09c166883689 .githooks/pre-push
+file 1d402fdfcc4eb74e32c6389e1d989e628eed52b067008a94ace196e33433a9fe .github/workflows/eng-gates-hooks.yml
+file 6bed009fd01d6bd7c66979470e2dc22937e2c4eb618511bc9197fae2c4f8395b scripts/check-pr-evidence
+file ad8fcfbe420f6916aa06fa8339e43bc3052a2fe81968d746e1e0e55d2db56f42 scripts/install-hooks

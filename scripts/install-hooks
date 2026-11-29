@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/install-hooks [--check]
+
+Opt-in git pre-push fallback for the eng-gates pre-PR gate. Links
+.githooks/pre-push into the hooks directory git runs, so `git push` runs
+scripts/verify on the committed tree first. core.hooksPath is never changed.
+When that path is Cursor's git hook dispatcher, the repo hook is linked where
+the dispatcher chains to. --check exits 1 when the hook is not active.
+USAGE
+}
+
+root="$(git rev-parse --show-toplevel)"
+repo_hook="${root}/.githooks/pre-push"
+
+resolve() {
+  local path="$1" dir link
+  while [[ -L "${path}" ]]; do
+    dir="$(cd "$(dirname "${path}")" && pwd)"
+    link="$(readlink "${path}")"
+    [[ "${link}" == /* ]] && path="${link}" || path="${dir}/${link}"
+  done
+  if [[ -d "${path}" ]]; then (cd "${path}" && pwd); return; fi
+  printf '%s/%s\n' "$(cd "$(dirname "${path}")" && pwd)" "$(basename "${path}")"
+}
+
+hooks_dir() {
+  local configured dir
+  configured="$(git -C "${root}" config --get core.hooksPath || true)"
+  if [[ -n "${configured}" ]]; then dir="${configured}"; else dir="$(git -C "${root}" rev-parse --git-path hooks)"; fi
+  [[ "${dir}" == /* ]] || dir="${root}/${dir}"
+  printf '%s\n' "${dir}"
+}
+
+link_hook() {
+  local dest="$1"
+  mkdir -p "$(dirname "${dest}")"
+  if [[ -e "${dest}" || -L "${dest}" ]]; then
+    if [[ "$(resolve "${dest}")" == "$(resolve "${repo_hook}")" ]]; then return 0; fi
+    echo "install-hooks: ${dest} already exists and is not the eng-gates hook; leaving it" >&2
+    exit 1
+  fi
+  ln -s "${repo_hook}" "${dest}"
+}
+
+target() {
+  local dir original
+  dir="$(hooks_dir)"
+  if [[ -x "${dir}/.dispatcher" && -f "${dir}/.cursor-original-hooks-path" ]]; then
+    original="$(tr -d '\r\n' < "${dir}/.cursor-original-hooks-path")"
+    if [[ -z "${original}" ]]; then
+      echo "install-hooks: Cursor dispatcher has no original hooks path" >&2
+      exit 1
+    fi
+    printf 'dispatcher %s %s\n' "${dir}" "${original}"
+  else
+    printf 'plain %s\n' "${dir}"
+  fi
+}
+
+active() {
+  local mode dir original
+  read -r mode dir original <<<"$(target)"
+  if [[ "${mode}" == dispatcher ]]; then
+    [[ -L "${dir}/pre-push" && "$(readlink "${dir}/pre-push")" == ".dispatcher" ]] || return 1
+    [[ -e "${original}/pre-push" && "$(resolve "${original}/pre-push")" == "$(resolve "${repo_hook}")" ]]
+  else
+    [[ -e "${dir}/pre-push" && "$(resolve "${dir}/pre-push")" == "$(resolve "${repo_hook}")" ]]
+  fi
+}
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --check)
+    if active; then echo "install-hooks: pre-push active"; exit 0; fi
+    echo "install-hooks: pre-push not active; run scripts/install-hooks" >&2
+    exit 1
+    ;;
+  "") ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+[[ -x "${repo_hook}" ]] || { echo "install-hooks: missing executable ${repo_hook}" >&2; exit 1; }
+read -r mode dir original <<<"$(target)"
+if [[ "${mode}" == dispatcher ]]; then
+  link_hook "${original}/pre-push"
+  if [[ ! -e "${dir}/pre-push" && ! -L "${dir}/pre-push" ]]; then
+    ln -s .dispatcher "${dir}/pre-push"
+  elif [[ ! -L "${dir}/pre-push" || "$(readlink "${dir}/pre-push")" != ".dispatcher" ]]; then
+    echo "install-hooks: ${dir}/pre-push is not the Cursor dispatcher; leaving it" >&2
+    exit 1
+  fi
+else
+  link_hook "${dir}/pre-push"
+fi
+echo "install-hooks: pre-push installed (${mode}); core.hooksPath unchanged"
