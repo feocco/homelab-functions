@@ -74,7 +74,9 @@ shared:
 ## Notification flow
 
 1. A caller sends `notify_joe` or `notify_jess` with a title, message, and
-   optional tag, group, URL, and up to three buttons.
+   optional tag, group, URL, and up to three buttons. `approval: true` plus
+   `url` requests the sticky Approve, Open, and Reply shape instead of
+   caller-supplied buttons.
 2. The server validates the payload, calls the configured Home Assistant
    notify service over WebSocket, and records the notification in the shared
    SQLite ledger.
@@ -89,7 +91,15 @@ shared:
    action is `NOTIFICATION_FEEDBACK::<notification id>`. Companion
    notifications have three action slots, so a caller can pass two other
    buttons while feedback is on.
-7. A reply with text becomes a `kind=notification` feedback row linked to
+7. An approval notification is sent with `sticky: true` and a stable tag
+   (the caller's `tag`, or `hf-approval-<id>` when omitted). Its actions are
+   Approve (`NOTIFICATION_APPROVE::<notification id>`, no text input), Open
+   (a URI action for `url`), and Reply. Tapping Open or the body does not
+   dismiss it. An Approve tap is stored as feedback text `approve` with
+   `who` set to `<recipient>/device`, using the same idempotent reply key as
+   a typed `approve`, and the broker replaces the notification by tag with
+   "Approved ✓".
+8. A reply with text becomes a `kind=notification` feedback row linked to
    that notification id. `list_notifications` returns the feedback, its
    webhook delivery, and later triage actions with the notification.
 

@@ -23,6 +23,9 @@ from .notification_actions import ACTION_SEPARATOR
 
 LOGGER = logging.getLogger("homelab-functions")
 FEEDBACK_ACTION_PREFIX = "NOTIFICATION_FEEDBACK"
+APPROVE_ACTION_PREFIX = "NOTIFICATION_APPROVE"
+APPROVE_TEXT = "approve"
+APPROVAL_TAG_PREFIX = "hf-approval"
 FEEDBACK_KINDS = ("notification", "ui", "voice")
 FEEDBACK_ACTION_TYPES = ("triaged", "pr_opened", "deployed", "declined")
 LINK_ACTIONS = frozenset({"pr_opened", "deployed"})
@@ -41,21 +44,47 @@ def widget_javascript() -> str:
     return _WIDGET_PATH.read_text(encoding="utf-8")
 
 
+def _id_from_prefixed_action(action: str, prefix: str) -> int | None:
+    head = f"{prefix}{ACTION_SEPARATOR}"
+    if not action.startswith(head):
+        return None
+    rest = action[len(head) :]
+    if not rest.isdigit():
+        return None
+    return int(rest)
+
+
 def feedback_action(notification_id: int) -> str:
     return f"{FEEDBACK_ACTION_PREFIX}{ACTION_SEPARATOR}{notification_id}"
 
 
+def approve_action(notification_id: int) -> str:
+    return f"{APPROVE_ACTION_PREFIX}{ACTION_SEPARATOR}{notification_id}"
+
+
 def is_feedback_action(action: str) -> bool:
-    prefix = f"{FEEDBACK_ACTION_PREFIX}{ACTION_SEPARATOR}"
-    if not action.startswith(prefix):
-        return False
-    return action[len(prefix) :].isdigit()
+    return _id_from_prefixed_action(action, FEEDBACK_ACTION_PREFIX) is not None
+
+
+def is_approve_action(action: str) -> bool:
+    return _id_from_prefixed_action(action, APPROVE_ACTION_PREFIX) is not None
 
 
 def notification_id_from_action(action: str) -> int | None:
-    if not is_feedback_action(action):
-        return None
-    return int(action.split(ACTION_SEPARATOR, 1)[1])
+    for prefix in (FEEDBACK_ACTION_PREFIX, APPROVE_ACTION_PREFIX):
+        parsed = _id_from_prefixed_action(action, prefix)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def default_approval_tag(notification_id: int) -> str:
+    return f"{APPROVAL_TAG_PREFIX}-{notification_id}"
+
+
+def device_who(recipient: str | None) -> str:
+    base = (recipient or "").strip() or "unknown"
+    return f"{base}/device"
 
 
 def feedback_button(notification_id: int) -> dict[str, str]:
@@ -70,6 +99,25 @@ def feedback_button(notification_id: int) -> dict[str, str]:
     }
 
 
+def approve_button(notification_id: int) -> dict[str, str]:
+    """Return the one-tap Approve action for one notification id."""
+
+    return {
+        "title": "Approve",
+        "action": approve_action(notification_id),
+    }
+
+
+def open_button(url: str) -> dict[str, str]:
+    """Return the URI action that opens the notification's linked page."""
+
+    return {
+        "title": "Open",
+        "action": "URI",
+        "uri": url,
+    }
+
+
 def apply_feedback_button(notification: dict[str, Any], notification_id: int) -> dict[str, Any]:
     if notification.get("feedback") is False:
         return notification
@@ -79,6 +127,25 @@ def apply_feedback_button(notification: dict[str, Any], notification_id: int) ->
     buttons.append(feedback_button(notification_id))
     updated = dict(notification)
     updated["buttons"] = buttons
+    return updated
+
+
+def apply_notification_actions(
+    notification: dict[str, Any], notification_id: int
+) -> dict[str, Any]:
+    """Attach Reply, or the approval triple, once the ledger has reserved an id."""
+
+    if not notification.get("approval"):
+        return apply_feedback_button(notification, notification_id)
+    updated = dict(notification)
+    if not updated.get("tag"):
+        updated["tag"] = default_approval_tag(notification_id)
+    updated["feedback"] = True
+    updated["buttons"] = [
+        approve_button(notification_id),
+        open_button(str(updated["url"])),
+        feedback_button(notification_id),
+    ]
     return updated
 
 
@@ -110,6 +177,7 @@ def webhook_payload(record: dict[str, Any]) -> dict[str, Any]:
         "service": record["service"],
         "tags": list(record.get("tags") or []),
         "text": record["text"],
+        "who": record.get("who"),
         "timestamp": record["created_at"],
         "source": record["source"],
         "attachment_ref": record.get("attachment_ref"),
