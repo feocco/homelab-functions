@@ -279,7 +279,6 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
             await self.listen("/listen/" + "a" * 33),
             await self.listen("/listen/" + expired),
             await self.listen("/listen/" + missing_file),
-            await self.client.get("/listen/" + live),  # no Authentik identity header
         ]
         shapes = {
             (
@@ -295,6 +294,18 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         status, _, _, cache, referrer = shapes.pop()
         self.assertEqual((status, cache, referrer), (404, "private, no-store", "no-referrer"))
         self.assertEqual((await self.listen("/listen/" + live)).status, 200)
+
+    async def test_link_without_authentik_identity_is_401_for_any_token(self):
+        live = self.catchup.store.save_audio(MP3, None)
+        answers = set()
+        for token in (live, "a" * 32, "short"):
+            for headers in ({}, {"X-Authentik-Username": ""}, {"X-Authentik-Username": "  "}):
+                response = await self.client.get("/listen/" + token, headers=headers)
+                answers.add((response.status, await response.text()))
+                self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+                self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(len(answers), 1)
+        self.assertEqual(answers.pop()[0], 401)
 
     async def test_link_route_is_get_only_with_no_listing(self):
         token = self.catchup.store.save_audio(MP3, None)

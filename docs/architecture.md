@@ -311,14 +311,14 @@ status with Grok TTS and notifies Joe. The notification opens
 `https://homelab-functions.home.feocco.com/listen/<token>`.
 
 `/listen/{token}` is in `IDP_GATED_ENDPOINTS`, outside `/v1`. homelab-config
-puts every path except `/v1/*`, `/health`, `/docs` and `/openapi.json` behind
+puts every path except `/v1/*` and `/health` behind
 Authentik forward auth for this hostname, restricted to `homelab-owners`.
 Caddy strips client `X-Authentik-*` headers and copies Authentik's, and the
-handler refuses a request without `X-Authentik-Username`. The link token is a
+handler answers 401, before any token lookup, when `X-Authentik-Username` is
+missing or empty (fail closed, ADR 0002). The link token is a
 second factor: 24 bytes from `secrets` (192 bits), stored only as its sha256
 (row key and file name), valid for 7 days, then deleted with its MP3 by an
-hourly sweeper. Unknown, expired, malformed and unsigned requests get the same
-404 with `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`.
+hourly sweeper. Unknown, expired, malformed and file-missing tokens get the same 404 with `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`.
 Ten misses from one client, or a hundred overall, in ten minutes return 429.
 The token is redacted from app logs and tracebacks, from the notification
 ledger, and from Caddy logs (homelab-config). Status text is scrubbed of

@@ -1044,8 +1044,16 @@ async def catchup_audio(request: web.Request) -> web.StreamResponse:
             status=HTTPStatus.TOO_MANY_REQUESTS.value,
             headers={**_LISTEN_HEADERS, "Retry-After": str(int(catchup.not_found.window_seconds))},
         )
-    signed_in = request.headers.get(IDP_GATED_ENDPOINTS[0].identity_header, "").strip()
-    path = catchup.store.audio_path(request.match_info["token"]) if signed_in else None
+    # Fail closed (ADR 0002): no Authentik identity means 401 before any token
+    # lookup, so the answer says nothing about the token.
+    if not request.headers.get(IDP_GATED_ENDPOINTS[0].identity_header, "").strip():
+        catchup.not_found.record_miss(client, now)
+        return web.json_response(
+            {"error": {"code": "unauthorized", "message": "Sign in required"}},
+            status=HTTPStatus.UNAUTHORIZED.value,
+            headers=_LISTEN_HEADERS,
+        )
+    path = catchup.store.audio_path(request.match_info["token"])
     if path is None:
         catchup.not_found.record_miss(client, now)
         return _listen_not_found()
