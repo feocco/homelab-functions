@@ -22,11 +22,11 @@ Do not send Home Assistant state, events, or service calls through this broker. 
 
 ## Notify Joe
 
-Use `notify_joe` to send a mobile notification to Joe through the configured Home Assistant notify service. Pass a title and a message. Add a tag, group, URL, or buttons when the phone notification needs them. A Reply text input is included unless `feedback` is false. Home Assistant companion notifications accept at most three actions, so feedback on leaves room for two other buttons.
+Use `notify_joe` to send a mobile notification to Joe through the configured Home Assistant notify service. Pass a title and a message. Add a tag, group, URL, or buttons when the phone notification needs them. A Reply text input is included unless `feedback` is false. Home Assistant companion notifications accept at most three actions, so feedback on leaves room for two other buttons. Set `approval` to true and pass `url` (and a stable `tag` when you have one) when Joe should be able to approve from the phone. That shape is sticky, so tapping Open or the notification body does not dismiss it, and it uses all three action slots: Approve (one tap, no text input), Open (the `url`), and Reply. Do not pass `buttons` or set `feedback` to false with `approval`. An Approve tap is recorded as feedback text `approve` with `who` set to `joe/device`, routed like a typed reply, and replaces the notification with "Approved ✓".
 
 ## Notify Jess
 
-Use `notify_jess` for the same kind of notification, routed to Jess. Do not call `notify_joe` when the recipient is Jess.
+Use `notify_jess` for the same kind of notification, routed to Jess, including the `approval` shape. Do not call `notify_joe` when the recipient is Jess.
 
 ## List notifications
 

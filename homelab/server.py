@@ -36,18 +36,22 @@ from .catchup import (
 )
 from .docs_page import DOCS_HEADERS, service_docs_html
 from .feedback import (
+    APPROVE_TEXT,
     FEEDBACK_WEBHOOK_KEY_ENV,
     FEEDBACK_WEBHOOK_URL_ENV,
     FeedbackRejected,
-    apply_feedback_button,
+    apply_notification_actions,
     attempt_timeout,
     caller_button_limit,
     deliver_feedback,
+    device_who,
     feedback_action_from_payload,
     feedback_fields_from_payload,
+    is_approve_action,
     is_feedback_action,
     notification_feedback_fields,
     notification_id_from_action,
+    open_button,
     origin_allowed,
     post_feedback_webhook,
     widget_javascript,
@@ -344,6 +348,11 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
                 raise ValidationError(f"{field} must be a non-empty string", field=field)
             validated[field] = value.strip()
 
+    approval = payload.get("approval", False)
+    if not isinstance(approval, bool):
+        raise ValidationError("approval must be a boolean", field="approval")
+    validated["approval"] = approval
+
     explicit_feedback = "feedback" in payload
     feedback = payload.get("feedback", True)
     if not isinstance(feedback, bool):
@@ -354,7 +363,22 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
     if buttons is not None:
         normalized_buttons = validate_buttons(buttons)
         validated["buttons"] = normalized_buttons
-    if not explicit_feedback and len(normalized_buttons) > caller_button_limit(True, normalized_buttons):
+    if approval:
+        if "url" not in validated:
+            raise ValidationError("approval requires url", field="url")
+        if normalized_buttons:
+            raise ValidationError(
+                "approval uses all 3 Home Assistant action slots "
+                "(Approve, Open, Reply); do not pass buttons",
+                field="buttons",
+            )
+        if explicit_feedback and not feedback:
+            raise ValidationError(
+                "approval keeps the Reply action; do not set feedback to false",
+                field="feedback",
+            )
+        feedback = True
+    elif not explicit_feedback and len(normalized_buttons) > caller_button_limit(True, normalized_buttons):
         # Existing callers that already use all three action slots keep
         # working unchanged; they just do not get the default Reply action.
         feedback = False
@@ -453,6 +477,10 @@ def build_service_data(notification: dict[str, Any]) -> dict[str, Any]:
     if url:
         data["url"] = url
         data["clickAction"] = url
+
+    if notification.get("approval"):
+        # sticky keeps Approve available after a body or Open tap.
+        data["sticky"] = True
 
     buttons = notification.get("buttons")
     if buttons:
@@ -1168,7 +1196,7 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
         notification["recipient"] = recipient
         notification["notify_service"] = notify_service
         notification_id = ledger.begin_notification(notification)
-        notification = apply_feedback_button(notification, notification_id)
+        notification = apply_notification_actions(notification, notification_id)
         service_data = build_service_data(notification)
         context_id = await request.app[HA_CLIENT_KEY].send_notification(
             service_data,
@@ -1435,10 +1463,17 @@ async def _capture_reply_fields(
     notification_id: int | None,
 ) -> dict[str, Any] | None:
     action = action_event.get("action")
-    if not isinstance(action, str) or not is_feedback_action(action):
+    if not isinstance(action, str):
         return None
-    text = action_event.get("reply_text")
-    if not isinstance(text, str) or not text.strip():
+    approved = is_approve_action(action)
+    if approved:
+        text = APPROVE_TEXT
+    elif is_feedback_action(action):
+        text = action_event.get("reply_text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        text = text.strip()
+    else:
         return None
     resolved_id = notification_id if isinstance(notification_id, int) else notification_id_from_action(action)
     if resolved_id is None:
@@ -1446,11 +1481,45 @@ async def _capture_reply_fields(
     notification = app[LEDGER_KEY].get_notification(resolved_id)
     if notification is None:
         return None
-    fields = notification_feedback_fields(notification, text.strip())
+    fields = notification_feedback_fields(notification, text)
+    if approved:
+        recipient = (notification.get("payload") or {}).get("recipient")
+        fields["who"] = device_who(recipient)
     record, created = app[FEEDBACK_LEDGER_KEY].create(fields)
+    if approved:
+        await _acknowledge_approval(app, notification)
     if not created and record.get("delivery", {}).get("status") == "delivered":
         return record
     return await _deliver_record(app, record)
+
+
+async def _acknowledge_approval(app: web.Application, notification: dict[str, Any]) -> None:
+    """Replace the sticky approval notification so Approve is no longer shown."""
+
+    tag = notification.get("tag")
+    notify_service = (notification.get("payload") or {}).get("notify_service")
+    if not tag or not notify_service:
+        return
+    data: dict[str, Any] = {
+        "tag": tag,
+        "ttl": IMMEDIATE_DELIVERY_TTL,
+        "priority": IMMEDIATE_DELIVERY_PRIORITY,
+        "sticky": False,
+    }
+    url = notification.get("url")
+    if url:
+        data["url"] = url
+        data["clickAction"] = url
+        data["actions"] = [open_button(url)]
+    service_data = {
+        "title": "Approved ✓",
+        "message": notification.get("title") or "Approval recorded.",
+        "data": data,
+    }
+    try:
+        await app[HA_CLIENT_KEY].send_notification(service_data, notify_service=notify_service)
+    except Exception:
+        LOGGER.warning("Failed to replace approved notification tag=%s", tag, exc_info=True)
 
 
 async def _capture_recorded_reply(

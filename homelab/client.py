@@ -71,6 +71,7 @@ class HomelabFunctionsClient:
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
         feedback: bool = True,
+        approval: bool | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Joe."""
 
@@ -84,6 +85,7 @@ class HomelabFunctionsClient:
                 "url": url,
                 "buttons": buttons,
                 "feedback": feedback,
+                "approval": approval,
             },
         )
 
@@ -97,6 +99,7 @@ class HomelabFunctionsClient:
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
         feedback: bool = True,
+        approval: bool | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Jess."""
 
@@ -110,6 +113,7 @@ class HomelabFunctionsClient:
                 "url": url,
                 "buttons": buttons,
                 "feedback": feedback,
+                "approval": approval,
             },
         )
 
@@ -461,6 +465,7 @@ def notify_joe(
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
     feedback: bool = True,
+    approval: bool | None = None,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -475,6 +480,7 @@ def notify_joe(
         url=url,
         buttons=buttons,
         feedback=feedback,
+        approval=approval,
     )
 
 
@@ -487,6 +493,7 @@ def notify_jess(
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
     feedback: bool = True,
+    approval: bool | None = None,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -501,6 +508,7 @@ def notify_jess(
         url=url,
         buttons=buttons,
         feedback=feedback,
+        approval=approval,
     )
 
 

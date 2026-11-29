@@ -9,12 +9,20 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 from homelab.feedback import (
+    APPROVE_TEXT,
     FEEDBACK_WEBHOOK_KEY_ENV,
     FEEDBACK_WEBHOOK_KEY_SECRET,
     FEEDBACK_WEBHOOK_URL_ENV,
     FEEDBACK_WEBHOOK_URL_SECRET,
     WEBHOOK_BACKOFF_SECONDS,
+    apply_notification_actions,
+    approve_button,
+    default_approval_tag,
+    device_who,
     feedback_button,
+    is_approve_action,
+    notification_id_from_action,
+    open_button,
     widget_javascript,
 )
 from homelab.server import Config, HomeAssistantClient, create_app
@@ -243,6 +251,146 @@ class FeedbackApiTests(AioHTTPTestCase):
         )
         self.assertEqual(len(self.posts), 3)
         self.assertEqual((await again.json())["feedback_id"], body["feedback_id"])
+
+    async def test_approval_shape_is_sticky_with_three_actions(self):
+        url = "https://github.com/feocco/homelab-functions/pull/111"
+        response = await self.notify(approval=True, url=url, tag="eb-test-approve")
+        body = await response.json()
+        self.assertEqual(response.status, 200)
+        data = self.ha.calls[0]["service_data"]["data"]
+        notification_id = body["notification_id"]
+        self.assertTrue(data["sticky"])
+        self.assertEqual(data["tag"], "eb-test-approve")
+        self.assertEqual(data["url"], url)
+        self.assertEqual(data["clickAction"], url)
+        self.assertEqual(
+            data["actions"],
+            [
+                approve_button(notification_id),
+                open_button(url),
+                feedback_button(notification_id),
+            ],
+        )
+        self.assertNotIn("behavior", data["actions"][0])
+        self.assertEqual(data["actions"][1]["action"], "URI")
+        self.assertEqual(data["actions"][2]["behavior"], "textInput")
+
+    async def test_approval_requires_url_and_rejects_conflicting_flags(self):
+        missing = await self.notify(approval=True, tag="needs-url")
+        self.assertEqual(missing.status, 400)
+        self.assertEqual((await missing.json())["error"]["detail"], "url")
+        url = "https://github.com/feocco/homelab-functions/pull/111"
+        buttons = await self.notify(
+            approval=True,
+            url=url,
+            buttons=[{"title": "Other", "action": "OTHER"}],
+        )
+        self.assertEqual(buttons.status, 400)
+        self.assertEqual((await buttons.json())["error"]["detail"], "buttons")
+        opted_out = await self.notify(approval=True, url=url, feedback=False)
+        self.assertEqual(opted_out.status, 400)
+        self.assertEqual((await opted_out.json())["error"]["detail"], "feedback")
+
+    async def test_approval_generates_a_stable_tag_when_omitted(self):
+        url = "https://github.com/feocco/homelab-functions/pull/111"
+        response = await self.client.post(
+            "/v1/notify/joe",
+            json={
+                "title": "Plant status",
+                "message": "Ficus needs water.",
+                "approval": True,
+                "url": url,
+            },
+            headers=self.auth(),
+        )
+        body = await response.json()
+        self.assertEqual(response.status, 200)
+        data = self.ha.calls[0]["service_data"]["data"]
+        self.assertEqual(data["tag"], default_approval_tag(body["notification_id"]))
+        listed = await self.client.get(f"/v1/notifications?tag={data['tag']}", headers=self.auth())
+        rows = (await listed.json())["notifications"]
+        self.assertEqual(rows[0]["id"], body["notification_id"])
+        self.assertEqual(rows[0]["tag"], data["tag"])
+
+    async def test_approve_tap_records_feedback_and_replaces_the_notification(self):
+        url = "https://github.com/feocco/homelab-functions/pull/111"
+        sent = await (await self.notify(approval=True, url=url, tag="eb-test-approve")).json()
+        action = approve_button(sent["notification_id"])["action"]
+        recorded = await self.client.post(
+            "/v1/notifications/actions",
+            json={"action": action, "tag": "eb-test-approve"},
+            headers=self.auth(),
+        )
+        body = await recorded.json()
+        self.assertEqual(recorded.status, 200)
+        history = await (
+            await self.client.get("/v1/notifications?tag=eb-test-approve", headers=self.auth())
+        ).json()
+        record = history["notifications"][0]["feedback"][0]
+        self.assertEqual(record["text"], APPROVE_TEXT)
+        self.assertEqual(record["who"], "joe/device")
+        self.assertEqual(record["kind"], "notification")
+        self.assertEqual(record["notification_id"], sent["notification_id"])
+        self.assertEqual(record["tags"], ["eb-test-approve", "plant-monitor"])
+        self.assertEqual(record["delivery"]["status"], "delivered")
+        self.assertEqual(body["feedback_id"], record["id"])
+        posted = self.posts[0]["payload"]
+        self.assertEqual(posted["text"], "approve")
+        self.assertEqual(posted["who"], "joe/device")
+        self.assertEqual(posted["tags"], ["eb-test-approve", "plant-monitor"])
+        self.assertEqual(posted["notification_id"], sent["notification_id"])
+        self.assertEqual(len(self.ha.calls), 2)
+        replacement = self.ha.calls[1]["service_data"]
+        self.assertEqual(self.ha.calls[1]["notify_service"], "notify.mobile_app_pixel")
+        self.assertEqual(replacement["title"], "Approved ✓")
+        self.assertEqual(replacement["data"]["tag"], "eb-test-approve")
+        self.assertFalse(replacement["data"]["sticky"])
+        self.assertEqual(replacement["data"]["actions"], [open_button(url)])
+
+    async def test_approve_double_tap_is_idempotent(self):
+        url = "https://github.com/feocco/homelab-functions/pull/111"
+        sent = await (await self.notify(approval=True, url=url, tag="eb-test-approve")).json()
+        action = approve_button(sent["notification_id"])["action"]
+        first = await self.client.post(
+            "/v1/notifications/actions",
+            json={"action": action, "tag": "eb-test-approve"},
+            headers=self.auth(),
+        )
+        second = await self.client.post(
+            "/v1/notifications/actions",
+            json={"action": action, "tag": "eb-test-approve"},
+            headers=self.auth(),
+        )
+        first_body = await first.json()
+        second_body = await second.json()
+        self.assertEqual(first.status, 200)
+        self.assertEqual(second.status, 200)
+        self.assertEqual(second_body["feedback_id"], first_body["feedback_id"])
+        self.assertEqual(len(self.posts), 1)
+        listed = await (
+            await self.client.get("/v1/notifications?tag=eb-test-approve", headers=self.auth())
+        ).json()
+        self.assertEqual(len(listed["notifications"][0]["feedback"]), 1)
+
+    async def test_typed_reply_still_works_on_an_approval_notification(self):
+        url = "https://github.com/feocco/homelab-functions/pull/111"
+        sent = await (await self.notify(approval=True, url=url, tag="eb-test-approve")).json()
+        action = feedback_button(sent["notification_id"])["action"]
+        recorded = await self.client.post(
+            "/v1/notifications/actions",
+            json={"action": action, "reply_text": "looks good", "tag": "eb-test-approve"},
+            headers=self.auth(),
+        )
+        body = await recorded.json()
+        self.assertEqual(recorded.status, 200)
+        history = await (
+            await self.client.get("/v1/notifications?tag=eb-test-approve", headers=self.auth())
+        ).json()
+        record = history["notifications"][0]["feedback"][0]
+        self.assertEqual(record["text"], "looks good")
+        self.assertEqual(record["who"], "joe")
+        self.assertEqual(body["feedback_id"], record["id"])
+        self.assertEqual(len(self.ha.calls), 1)
 
     async def test_ui_and_voice_share_the_audit_and_actions(self):
         self.statuses = [204, 204]
@@ -597,3 +745,33 @@ class RecorderFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["notifications"][0]["feedback"][0]["text"], "from the phone")
         self.assertEqual(posts[0]["type"], "homelab.notification_feedback.v1")
         self.assertEqual(posts[0]["text"], "from the phone")
+
+
+class ApprovalHelperTests(unittest.TestCase):
+    def test_approve_action_parses_like_feedback_actions(self):
+        action = approve_button(42)["action"]
+        self.assertTrue(is_approve_action(action))
+        self.assertFalse(is_approve_action(feedback_button(42)["action"]))
+        self.assertEqual(notification_id_from_action(action), 42)
+        self.assertEqual(device_who("joe"), "joe/device")
+        self.assertEqual(device_who(None), "unknown/device")
+
+    def test_apply_notification_actions_fills_the_approval_shape(self):
+        updated = apply_notification_actions(
+            {
+                "title": "Need a yes",
+                "message": "Merge #111?",
+                "approval": True,
+                "url": "https://example.test/pull/111",
+            },
+            9,
+        )
+        self.assertEqual(updated["tag"], default_approval_tag(9))
+        self.assertEqual(
+            updated["buttons"],
+            [
+                approve_button(9),
+                open_button("https://example.test/pull/111"),
+                feedback_button(9),
+            ],
+        )

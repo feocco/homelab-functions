@@ -108,7 +108,8 @@ CONTRACTS = (
         "summary": "Send a mobile notification to Joe",
         "description": (
             "Send a mobile notification through the configured Home Assistant service for Joe. "
-            "A Reply text input is included unless feedback is false."
+            "A Reply text input is included unless feedback is false. "
+            "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -119,6 +120,7 @@ CONTRACTS = (
             {"name": "url", "location": "body", "required": False, "schema": STRING},
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
             {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN, "default": True},
+            {"name": "approval", "location": "body", "required": False, "schema": BOOLEAN},
         ),
         "errors": NOTIFY_ERRORS,
         "body_component": "NotificationRequest",
@@ -130,7 +132,8 @@ CONTRACTS = (
         "summary": "Send a mobile notification to Jess",
         "description": (
             "Send a mobile notification through the configured Home Assistant service for Jess. "
-            "A Reply text input is included unless feedback is false."
+            "A Reply text input is included unless feedback is false. "
+            "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -141,6 +144,7 @@ CONTRACTS = (
             {"name": "url", "location": "body", "required": False, "schema": STRING},
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
             {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN, "default": True},
+            {"name": "approval", "location": "body", "required": False, "schema": BOOLEAN},
         ),
         "errors": NOTIFY_ERRORS,
         "body_component": "NotificationRequest",

@@ -79,6 +79,7 @@ EXAMPLE_VALUES: Mapping[str, Any] = {
     "workflow": "cat-food-monitor",
     "report_id": 123,
     "feedback": True,
+    "approval": False,
     "text": "The narration skipped a paragraph.",
     "kind": "ui",
     "service": "reader",
