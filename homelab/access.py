@@ -256,6 +256,30 @@ PUBLIC_ENDPOINTS: tuple[PublicEndpoint, ...] = (
     ),
 )
 
+
+@dataclass(frozen=True)
+class IdpGatedEndpoint:
+    """A browser route that Caddy puts behind Authentik forward auth.
+
+    It lives outside `/v1`, because homelab-config bypasses forward auth for
+    `/v1/*` (bearer APIs). The handler also requires the identity header that
+    Caddy copies from Authentik, so a request that skipped Caddy is refused.
+    """
+
+    method: str
+    path: str
+    summary: str
+    identity_header: str = "X-Authentik-Username"
+
+
+IDP_GATED_ENDPOINTS: tuple[IdpGatedEndpoint, ...] = (
+    IdpGatedEndpoint(
+        "GET",
+        "/listen/{token}",
+        "One catch-up MP3. Needs an Authentik sign-in through Caddy and a random 192-bit link that expires after 7 days.",
+    ),
+)
+
 ERROR_RESPONSE_SCHEMA: Mapping[str, Any] = freeze(
     {
         "type": "object",
@@ -532,6 +556,47 @@ ACCESS_VECTOR = AccessVector(
                 AccessError("504", "Timed out calling GitHub"),
             ),
             body_component="PullRequestReviewRequest",
+        ),
+        AccessOperation(
+            operation_id="post_status_update",
+            method="POST",
+            path="/v1/status/joe",
+            summary="Post bot's latest status update for Joe",
+            description=(
+                "Store bot's latest status update for Joe, for the ring catch-up. Write it to be heard: "
+                "plain sentences, no markdown or links. A question is taken from the question field, or "
+                "from the last sentence when it ends in a question mark. The next personal ring reply "
+                "after the catch-up is forwarded with reply_to naming that question."
+            ),
+            domain="Catch-up",
+            parameters=(
+                _param("text", "body", _STRING, required=True),
+                _param("question", "body", _STRING),
+                _param("question_id", "body", _STRING),
+                _param("source", "body", _STRING),
+            ),
+            errors=_documented_errors(AccessError("400", "Invalid request")),
+            body_component="StatusUpdateRequest",
+        ),
+        AccessOperation(
+            operation_id="send_catchup",
+            method="POST",
+            path="/v1/catchup/joe",
+            summary="Speak bot's latest status to Joe's phone",
+            description=(
+                "Turn the latest status update into Grok speech and notify Joe. Tapping the notification "
+                "plays the MP3. The ring triggers the same path when Joe says catch me up on the personal "
+                "gesture. Set test to mark the notification as a test."
+            ),
+            domain="Catch-up",
+            parameters=(_param("test", "body", _BOOLEAN, default=False),),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("502", "Grok speech or Home Assistant failed"),
+                AccessError("503", "Grok speech is not configured"),
+                AccessError("504", "Timed out calling Home Assistant"),
+            ),
+            body_component="CatchupRequest",
         ),
     )
 )

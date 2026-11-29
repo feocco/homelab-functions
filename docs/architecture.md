@@ -324,6 +324,31 @@ already mounts `./data` on `/app/data`, which holds the dedupe ledger and the
 permanent audio archive. `GET /docs` on the existing service is the catalog
 `docs_url` for this API, so the catalog generator does not need a new path.
 
+## Ring catch-up
+
+Bot posts its latest status for Joe to `POST /v1/status/joe`. A personal-gesture
+recording that is only "catch me up" (or `POST /v1/catchup/joe`) speaks that
+status with Grok TTS and notifies Joe. The notification opens
+`https://homelab-functions.home.feocco.com/listen/<token>`.
+
+`/listen/{token}` is in `IDP_GATED_ENDPOINTS`, outside `/v1`. homelab-config
+puts every path except `/v1/*` and `/health` behind
+Authentik forward auth for this hostname, restricted to `homelab-owners`.
+Caddy strips client `X-Authentik-*` headers and copies Authentik's, and the
+handler answers 401, before any token lookup, when `X-Authentik-Username` is
+missing or empty (fail closed, ADR 0002). The link token is a
+second factor: 24 bytes from `secrets` (192 bits), stored only as its sha256
+(row key and file name), valid for 7 days, then deleted with its MP3 by an
+hourly sweeper. Unknown, expired, malformed and file-missing tokens get the same 404 with `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`.
+Ten misses from one client, or a hundred overall, in ten minutes return 429.
+The token is redacted from app logs and tracebacks, from the notification
+ledger, and from Caddy logs (homelab-config). Status text is scrubbed of
+configured secret values and token-shaped strings when stored, and the
+catch-up refuses to speak or send text that still holds one.
+
+The next personal press-and-hold within 30 minutes of a catch-up whose status
+ended in a question is forwarded with `reply_to` naming that question.
+
 ## What changes together
 
 Adding or changing a protected action touches all of these in one change:

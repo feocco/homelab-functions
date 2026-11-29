@@ -23,6 +23,8 @@ REQUIRED = {
     ".githooks/pre-push",
     "scripts/install-hooks",
     "scripts/check-pr-evidence",
+    "scripts/verify-venv.sh",
+    "scripts/cursor-vm-setup",
     ".github/workflows/eng-gates-hooks.yml",
 }
 EXECUTABLE = {
@@ -31,6 +33,8 @@ EXECUTABLE = {
     ".githooks/pre-push",
     "scripts/install-hooks",
     "scripts/check-pr-evidence",
+    "scripts/verify-venv.sh",
+    "scripts/cursor-vm-setup",
 }
 LINE = re.compile(r"^file ([0-9a-f]{64}) (\S+)$")
 
