@@ -165,6 +165,28 @@ homelab.record_workflow_report(
 ''',
     ),
     Consumer(
+        slug="second-eye",
+        name="Second Eye",
+        note="(Grok Bot)",
+        uses=_uses("post_pr_review"),
+        recipe_title="Post a COMMENT review as the GitHub App",
+        recipe='''import homelab
+
+result = homelab.post_pr_review(
+    "feocco/homelab-functions",
+    29,
+    "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
+    "No issues found.",
+    comments=[{
+        "path": "homelab/server.py",
+        "line": 80,
+        "side": "RIGHT",
+        "body": "Return 401 when the proxy header is missing.",
+    }],
+)
+''',
+    ),
+    Consumer(
         slug="runtime-checkers",
         name="smoke-signal",
         note="& runtime checkers",

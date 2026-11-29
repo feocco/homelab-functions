@@ -51,6 +51,10 @@ DOMAIN_SUMMARIES = {
         "Free-text feedback from a notification reply, a tailnet page, or a voice client, "
         "with webhook delivery and triage actions."
     ),
+    "Pull request reviews": (
+        "Post a COMMENT review as the configured GitHub App. The server holds the app "
+        "private key and never approves or requests changes."
+    ),
 }
 
 EXAMPLE_VALUES: Mapping[str, Any] = {
@@ -85,6 +89,9 @@ EXAMPLE_VALUES: Mapping[str, Any] = {
     "idempotency_key": "reader-article-9",
     "feedback_id": 7,
     "note": "Opened a reader fix.",
+    "repo": "feocco/homelab-functions",
+    "pr": 29,
+    "commit_sha": "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
 }
 _FALLBACK_BY_TYPE: Mapping[str, Any] = {
     "string": "example",
@@ -104,6 +111,17 @@ def example_arguments(operation: AccessOperation) -> dict[str, Any]:
             arguments[parameter.name] = "pr_opened"
         elif operation.operation_id == "record_feedback_action" and parameter.name == "url":
             arguments[parameter.name] = "https://example.test/pull/1"
+        elif operation.operation_id == "post_pr_review" and parameter.name == "body":
+            arguments[parameter.name] = "No issues found."
+        elif operation.operation_id == "post_pr_review" and parameter.name == "comments":
+            arguments[parameter.name] = [
+                {
+                    "path": "homelab/server.py",
+                    "line": 80,
+                    "side": "RIGHT",
+                    "body": "Return 401 when the proxy header is missing.",
+                }
+            ]
         elif parameter.name in EXAMPLE_VALUES:
             arguments[parameter.name] = EXAMPLE_VALUES[parameter.name]
         else:
@@ -743,6 +761,9 @@ def _main() -> str:
       <tr>{_cell("Variable", _code("XAI_API_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Used only when audio arrives without a transcription.")}</tr>
       <tr>{_cell("Variable", _code("GROK_FEEDBACK_WEBHOOK_URL"))}{_cell("Default", "None.")}{_cell("Notes", "Process env for feedback delivery. Optional. The Actions secret is HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_URL; render-service-env strips that prefix.")}</tr>
       <tr>{_cell("Variable", _code("GROK_FEEDBACK_WEBHOOK_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Process env bearer for that webhook. The Actions secret is HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_KEY. Never logged.")}</tr>
+      <tr>{_cell("Variable", _code("SECOND_EYE_APP_ID"))}{_cell("Default", "None.")}{_cell("Notes", "GitHub App id for " + _code("post_pr_review") + ". Missing id or private key returns 503. Process env is unprefixed; render-service-env strips HOMELAB_FUNCTIONS__ if a later config change adds that secret.")}</tr>
+      <tr>{_cell("Variable", _code("SECOND_EYE_APP_PRIVATE_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "PEM private key for that GitHub App. Never logged. Required with the app id before a review is posted.")}</tr>
+      <tr>{_cell("Variable", _code("SECOND_EYE_REPO_ALLOWLIST"))}{_cell("Default", "None.")}{_cell("Notes", "Comma-separated owner/name repositories this route may review. Other repositories are rejected.")}</tr>
       <tr>{_cell("Variable", _code("PEBBLE_RING_ID"))}{_cell("Default", _code("ring-1"))}{_cell("Notes", "Ring id archived for " + _code("PEBBLE_RING_TOKEN") + ".")}</tr>
       <tr>{_cell("Variable", _code("PEBBLE_RING_TOKENS"))}{_cell("Default", "None.")}{_cell("Notes", "More rings as comma-separated " + _code("ring_id=token") + " pairs. Secret. Never logged.")}</tr>
       <tr>{_cell("Variable", _code("PEBBLE_AUDIO_DIR"))}{_cell("Default", _code("/app/data/pebble-audio"))}{_cell("Notes", "Permanent per-ring audio archive with JSON sidecars. No TTL.")}</tr>

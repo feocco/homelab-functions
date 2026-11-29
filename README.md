@@ -266,6 +266,28 @@ Event handlers run outside the WebSocket reader task, so a handler can call
 `get_states()` or `call_service()` on the same client. `help(homelab.HomeAssistantWebSocketClient)`
 shows the full API.
 
+### Post a pull request review
+
+Second Eye uses `post_pr_review` so the GitHub App private key stays on the
+server. The review event is always `COMMENT`.
+
+```python
+import homelab
+
+homelab.post_pr_review(
+    "feocco/homelab-functions",
+    29,
+    "4b8f1c2e9a0d7f3b6c5e1a2d9f0b8c7a6e5d4c3b",
+    "No issues found.",
+    comments=[{
+        "path": "homelab/server.py",
+        "line": 80,
+        "side": "RIGHT",
+        "body": "Return 401 when the proxy header is missing.",
+    }],
+)
+```
+
 ## Reference
 
 Protected actions are declared in `homelab.access.ACCESS_VECTOR`. The routes,
@@ -309,6 +331,9 @@ PEBBLE_LEDGER_PATH=/app/data/pebble-events.sqlite3
 PEBBLE_AUDIO_DIR=/app/data/pebble-audio
 GROK_FEEDBACK_WEBHOOK_URL=
 GROK_FEEDBACK_WEBHOOK_KEY=
+SECOND_EYE_APP_ID=
+SECOND_EYE_APP_PRIVATE_KEY=
+SECOND_EYE_REPO_ALLOWLIST=
 ```
 
 `PEBBLE_RING_TOKEN` and `GROK_PEBBLE_WEBHOOK_KEY` are required before a
@@ -327,6 +352,15 @@ strips the `HOMELAB_FUNCTIONS__` prefix and injects the unprefixed process
 names above, the same way it does for `GROK_PEBBLE_WORK_WEBHOOK_URL` and
 `GROK_PEBBLE_WORK_WEBHOOK_KEY`. This process does not read the prefixed
 secret names. The webhook key is not logged.
+
+
+`SECOND_EYE_APP_ID`, `SECOND_EYE_APP_PRIVATE_KEY`, and
+`SECOND_EYE_REPO_ALLOWLIST` are optional until Second Eye is wired up.
+`POST /v1/github/pr-review` returns 503 until the app id and private key are
+set. The allowlist is a comma-separated list of `owner/name` repositories.
+The private key is never logged. This process reads the unprefixed names
+above. A later homelab-config change can inject them from
+`HOMELAB_FUNCTIONS__` secrets the same way it does for the feedback webhook.
 
 Python client and MCP server:
 
