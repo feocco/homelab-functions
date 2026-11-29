@@ -117,6 +117,14 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
   byte, keyed by ring. It never leaves the host: not in the JSON forward, not
   in logs, not through an MCP tool or client method. Do not log ring ids or
   transcripts. Test fixtures use the synthetic tone in `tests/fixtures/`.
+
+- `POST /v1/github/pr-review` (`post_pr_review`) posts a GitHub pull request
+  review as a GitHub App. The review event is always COMMENT. The process
+  reads `SECOND_EYE_APP_ID`, `SECOND_EYE_APP_PRIVATE_KEY`, and
+  `SECOND_EYE_REPO_ALLOWLIST`. `render-service-env` strips a
+  `HOMELAB_FUNCTIONS__` prefix if those secrets are added later. Do not read
+  the prefixed names here. Do not log the key or tokens. A missing app id or
+  private key returns 503 `second_eye_app_not_configured`.
 - Do not add generic Home Assistant state, event, or service-call
   operations to the registry. Use `homelab.HomeAssistantWebSocketClient`
   for that work.

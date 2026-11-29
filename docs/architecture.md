@@ -51,6 +51,7 @@ parity tests check that this table matches it exactly.
 | `@Rosie` (Grok Bot) | `notify_joe`, `notify_jess` (only after Joe confirmation), `list_notifications` (short-lived reply checks) | `rosie` | `rosie-date-night-*`, `rosie-reminder-*` | `ROSIE_` |
 | `homelab-sre-agent` | `notify_joe`, `record_notification_action`, `list_notifications` | `homelab-sre` | `sre-incident-<id>` | `SRE_APPROVE`, `SRE_IGNORE` |
 | Household/runtime workflows: `cat-food-monitor`, `laundry-monitor`, `plant-monitor`, `bedtime`, `mealie-planner` | `notify_joe`, `notify_jess`, `record_workflow_report`, `workflow_report_button("<workflow-slug>")` | — | — | `WORKFLOW_REPORT` |
+| `Second Eye` (Grok Bot) | `post_pr_review` | — | — | — |
 | `smoke-signal` & runtime checkers | `get_service_catalog`, `get_smoke_signal_targets` | — | — | — |
 
 Groups, tags, and action prefixes are conventions for the shared notification
@@ -181,6 +182,24 @@ list during deploy and mounts them into the container. `get_service_catalog`
 and `get_smoke_signal_targets` check the bearer token and return the files
 unchanged. Runtime checkers get a cacheable view of the homelab without
 cloning `homelab-config`.
+
+
+## Pull request reviews
+
+`post_pr_review` posts one GitHub pull request review as a GitHub App, not as
+Joe. The server reads `SECOND_EYE_APP_ID`, `SECOND_EYE_APP_PRIVATE_KEY`, and
+`SECOND_EYE_REPO_ALLOWLIST` from the process environment. It mints a short-lived
+app JWT, exchanges it for an installation token scoped to that repository, and
+submits a review whose event is always `COMMENT`. A request that includes
+`APPROVE` or `REQUEST_CHANGES` is ignored; those events are not accepted
+fields. Repositories outside the allowlist are rejected. Pull requests whose
+author login ends in `[bot]` are rejected as a backstop. Missing app
+configuration returns 503 and no GitHub call is made. The private key and
+installation tokens are never logged.
+
+The GitHub App itself is installed later. This repository only adds the broker
+endpoint, the client method, and the MCP tool. Secrets are not declared in
+homelab-config in this change.
 
 ## Security model
 
