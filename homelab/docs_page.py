@@ -616,6 +616,13 @@ _UNAUTHORIZED_EXAMPLE = json.dumps(
     indent=2,
 )
 
+_WIDGET_EMBED = """<script
+  src="https://homelab-functions.home.feocco.com/v1/feedback/widget.js"
+  data-service="reader"
+  data-surface="article"
+  defer
+></script>"""
+
 
 def _pebble_section() -> str:
     operation = HTTP_ONLY_OPERATIONS[0]
@@ -734,7 +741,12 @@ def _main() -> str:
   {_code_block("Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN", "http", "header")}
   <p><code>GET /v1/feedback/widget.js</code> is public and contains no token.
   <code>POST /v1/feedback</code> still requires the shared bearer token.
-  The widget posts to the embedding page's origin, not with a token of its own.</p>
+  The widget posts to the embedding page's origin, not with a token of its own.
+  Put <code>data-item-id</code> and <code>data-app-commit</code> on the script
+  tag or on <code>&lt;html&gt;</code> when the page has an article id or build
+  commit. The embedding app must proxy that POST after its own Authentik
+  session check and add the broker bearer on the server.</p>
+  {_code_block(_WIDGET_EMBED, "html", "html")}
   <p><code>POST /v1/pebble</code> does not accept that token. The ring uses its own bearer:</p>
   {_code_block("Authorization: Bearer $PEBBLE_RING_TOKEN", "http", "header")}
   <div class="callout"><strong>This page does not store tokens or run authenticated calls.</strong>

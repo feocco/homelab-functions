@@ -17,8 +17,10 @@ python3 -m venv .venv
 ./.venv/bin/pip install -e '.[test]'
 ```
 
-Put the server variables from the README configuration section in `.env`,
-then start the broker:
+Put the process variables listed on `GET /docs#urls` in `.env`, along with
+`HA_URL`, `HA_LONG_LIVED_TOKEN`, `HA_NOTIFY_JOE_SERVICE`,
+`HA_NOTIFY_JESS_SERVICE`, `SERVICE_HOST`, and `SERVICE_PORT`.
+Then start the broker:
 
 ```bash
 ./.venv/bin/python -m homelab.server
@@ -141,8 +143,8 @@ Callers and their ledger conventions live in `CONSUMERS` in
   docstrings.
 - Add class-level usage examples when lifecycle matters, such as async
   context managers.
-- Keep README examples for end-to-end workflows. Keep docstrings for
-  call-site usage.
+- Keep `/docs` recipes for end-to-end workflows. Keep docstrings for
+  call-site usage. Do not list `/v1` routes in the README.
 - Use `homelab.HomeAssistantWebSocketClient` for new Python Home Assistant
   integrations.
 - Keep comments only when they record a non-obvious reason the code cannot

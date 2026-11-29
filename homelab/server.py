@@ -554,7 +554,11 @@ def service_openapi() -> dict[str, Any]:
                     "summary": "Feedback widget script",
                     "description": (
                         "Public script. It contains no broker token. "
-                        "POST /v1/feedback still requires the bearer token."
+                        "Load it with a data-service attribute, and optional "
+                        "data-surface, data-item-id, and data-app-commit attributes. "
+                        "The widget posts to the page origin, so the embedding app "
+                        "must proxy POST /v1/feedback and add "
+                        "Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN on the server."
                     ),
                     "responses": {"200": {"description": "JavaScript feedback widget"}},
                 }
