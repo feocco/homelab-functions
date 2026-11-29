@@ -1,5 +1,6 @@
 import asyncio
-import html
+import base64
+import itertools
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import aiohttp
 import pytest
 from aiohttp import web
 
@@ -111,34 +113,96 @@ PAGE = """<!doctype html>
 """
 
 
-def _chrome(args, cwd):
-    """Run Chrome until it prints or writes its output, then stop it.
+class _Chrome:
+    """Headless Chrome driven over the DevTools protocol.
 
-    This Chrome build finishes `--dump-dom` and `--screenshot` and then
-    does not exit.
+    The CLI `--dump-dom` and `--screenshot` modes differ across Chrome
+    builds: some never exit, and a fresh profile on CI exits with no output.
+    The DevTools protocol behaves the same everywhere, so the test waits for
+    the page's own probe instead of guessing from process exit codes.
     """
 
-    proc = subprocess.Popen(
-        [CHROME, "--headless", "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage", *args],
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        stdout, stderr = proc.communicate(timeout=8)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        stdout, stderr = proc.communicate()
-    # Judge the run by what Chrome produced, not its exit code. Headless
-    # Chrome on CI runners exits non-zero after a good dump because it has
-    # no D-Bus session, and some builds never exit at all.
-    if "--dump-dom" in args and 'id="probe"' in stdout:
-        return subprocess.CompletedProcess(proc.args, 0, stdout, stderr)
-    screenshot = next((item.split("=", 1)[1] for item in args if item.startswith("--screenshot=")), "")
-    if screenshot and Path(screenshot).exists() and Path(screenshot).stat().st_size > 1000:
-        return subprocess.CompletedProcess(proc.args, 0, stdout, stderr)
-    return subprocess.CompletedProcess(proc.args, 1, stdout, stderr[-2000:] + "\nSTDOUT:\n" + stdout[-2000:])
+    def __init__(self, cwd: Path) -> None:
+        self.profile = Path(cwd) / "chrome-profile"
+        self.proc = subprocess.Popen(
+            [
+                CHROME,
+                "--headless",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-component-update",
+                "--remote-debugging-port=0",
+                f"--user-data-dir={self.profile}",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def close(self) -> None:
+        self.proc.kill()
+        self.proc.wait(timeout=10)
+
+    async def _page_socket(self, session: aiohttp.ClientSession) -> str:
+        port_file = self.profile / "DevToolsActivePort"
+        for _ in range(100):
+            if port_file.exists() and port_file.read_text().strip():
+                break
+            await asyncio.sleep(0.1)
+        port = port_file.read_text().split()[0]
+        for _ in range(50):
+            async with session.get(f"http://127.0.0.1:{port}/json/list") as response:
+                targets = await response.json(content_type=None)
+            pages = [item for item in targets if item.get("type") == "page"]
+            if pages:
+                return pages[0]["webSocketDebuggerUrl"]
+            await asyncio.sleep(0.1)
+        raise AssertionError("Chrome exposed no page target")
+
+    async def _run(self, url: str, width: int, height: int, expression: str, screenshot: bool):
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(await self._page_socket(session), max_msg_size=0) as ws:
+                ids = itertools.count(1)
+
+                async def call(method: str, params: dict | None = None) -> dict:
+                    message_id = next(ids)
+                    await ws.send_json({"id": message_id, "method": method, "params": params or {}})
+                    while True:
+                        message = await ws.receive_json(timeout=15)
+                        if message.get("id") == message_id:
+                            if "error" in message:
+                                raise AssertionError(f"{method}: {message['error']}")
+                            return message.get("result", {})
+
+                await call(
+                    "Emulation.setDeviceMetricsOverride",
+                    {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
+                )
+                await call("Page.navigate", {"url": url})
+                value = None
+                for _ in range(100):
+                    result = await call("Runtime.evaluate", {"expression": expression, "returnByValue": True})
+                    value = result.get("result", {}).get("value")
+                    if value:
+                        break
+                    await asyncio.sleep(0.1)
+                assert value, f"page never produced {expression!r}"
+                if not screenshot:
+                    return value
+                await asyncio.sleep(0.2)
+                shot = await call("Page.captureScreenshot", {"format": "png"})
+                return base64.b64decode(shot["data"])
+
+    def probe(self, url: str) -> str:
+        expression = "document.getElementById('probe') && document.getElementById('probe').textContent"
+        return asyncio.run(self._run(url, 1280, 800, expression, screenshot=False))
+
+    def screenshot(self, url: str, width: int, height: int) -> bytes:
+        expression = "!!document.querySelector('[data-homelab-feedback]')"
+        return asyncio.run(self._run(url, width, height, expression, screenshot=True))
 
 
 def test_widget_browser_behavior_and_screenshots():
@@ -180,17 +244,10 @@ def test_widget_browser_behavior_and_screenshots():
         thread.start()
         page_port = httpd.server_address[1]
         page_url = f"http://127.0.0.1:{page_port}/index.html"
+        chrome = None
         try:
-            dumped = _chrome(
-                ["--virtual-time-budget=1000", "--window-size=1280,800", "--dump-dom", page_url],
-                tmp,
-            )
-            assert dumped.returncode == 0, dumped.stderr
-            start = dumped.stdout.find('<pre id="probe">')
-            assert start != -1, dumped.stdout[-500:]
-            payload = dumped.stdout[start + len('<pre id="probe">') :]
-            payload = html.unescape(payload.split("</pre>", 1)[0])
-            result = json.loads(payload)
+            chrome = _Chrome(root)
+            result = json.loads(chrome.probe(page_url))
 
             assert result["collapsed"]["collapsed"] is True
             assert result["collapsed"]["expanded"] == "false"
@@ -237,18 +294,12 @@ def test_widget_browser_behavior_and_screenshots():
                 ("expanded.html", "feedback-widget-expanded.png", "1280,800"),
                 ("expanded.html", "feedback-widget-mobile.png", "390,844"),
             ):
-                shot = _chrome(
-                    [
-                        f"--window-size={size}",
-                        "--virtual-time-budget=500",
-                        f"--screenshot={artifacts / filename}",
-                        f"http://127.0.0.1:{page_port}/{name}",
-                    ],
-                    tmp,
-                )
-                assert shot.returncode == 0, shot.stderr
+                width, height = (int(part) for part in size.split(","))
+                (artifacts / filename).write_bytes(chrome.screenshot(f"http://127.0.0.1:{page_port}/{name}", width, height))
                 assert (artifacts / filename).stat().st_size > 1000
         finally:
+            if chrome is not None:
+                chrome.close()
             httpd.shutdown()
             asyncio.run_coroutine_threadsafe(runner.cleanup(), loop).result(timeout=5)
             loop.call_soon_threadsafe(loop.stop)
