@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Fail when a change adds destructive schema or data statements.
+
+A cheap tripwire, not proof: it matches text in added lines. Additive storage
+(new tables, columns, indexes) is normal tier under the homelab engineering
+charter. Dropping, renaming, narrowing or overwriting data, and deleting data
+files, are major tier and need the destructive-change-approved-by-joe label,
+which a bot never adds. Runtime retention code that runs DELETE FROM trips it
+on purpose: deleting stored rows is the lossy case the rule covers.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+
+SCANNED_SUFFIXES = (".py", ".sql", ".sh")
+SKIPPED_PREFIXES = ("tests/", "scripts/check-destructive-migrations")
+COMMENT_PREFIXES = ("#", "--", "//")
+
+_I = re.I
+OBJECT = r"(TABLE|COLUMN|INDEX|VIEW|TRIGGER|SCHEMA|DATABASE)"
+
+# Matched against each run of added lines, joined and whitespace-collapsed,
+# so SQL split across lines inside executescript("""...""") still matches.
+STATEMENT_RULES = [
+    ("DROP", re.compile(rf"\bDROP\s+(IF\s+EXISTS\s+)?{OBJECT}\b", _I)),
+    ("RENAME", re.compile(r"\bRENAME\s+(TO|COLUMN)\b", _I)),
+    ("ALTER COLUMN TYPE", re.compile(r"\bALTER\s+COLUMN\b.*?\bTYPE\b", _I)),
+    ("TRUNCATE", re.compile(r"\bTRUNCATE\s+(TABLE\s+)?[\"\w]", _I)),
+    ("DELETE FROM", re.compile(r"\bDELETE\s+FROM\b", _I)),
+    ("INSERT OR REPLACE", re.compile(r"\bINSERT\s+OR\s+REPLACE\b", _I)),
+    ("REPLACE INTO", re.compile(r"(?<!OR )\bREPLACE\s+INTO\b", _I)),
+    ("ORM DROP", re.compile(r"\bop\.(drop_table|drop_column|rename_table|drop_index)\s*\(|__table__\.drop\s*\(|\.drop_all\s*\(", _I)),
+]
+
+# SQL assembled from pieces: "DROP " + kind, f"DROP {kind}", "DROP %s" % kind.
+STRING_BUILT_DROP = re.compile(r"""\bDROP\s*(["']\s*[+%),]|\{|%s)""", _I)
+
+UPDATE_SET = re.compile(r"""\bUPDATE\s+[\w."]+\s+SET\s+[\w"]+\s*=""", _I)
+STATEMENT_END = re.compile(r";|\"\"\"|'''")
+WHERE = re.compile(r"\bWHERE\b", _I)
+
+# Matched per line: deleting files that look like data.
+FILE_DELETE = re.compile(r"\.unlink\s*\(|\bos\.(remove|unlink)\s*\(|\bshutil\.rmtree\s*\(|\brm\s+-[a-z]*[rf]", _I)
+DATA_HINT = re.compile(r"\bdb\b|_db\b|\bdb_|data|sqlite|ledger|backup|\.dump\b", _I)
+
+
+@dataclass(frozen=True)
+class Finding:
+    path: str
+    line: int
+    rule: str
+    text: str
+
+
+@dataclass
+class Run:
+    path: str
+    start: int
+    lines: list[str]
+
+
+def is_comment(line: str) -> bool:
+    return line.strip().startswith(COMMENT_PREFIXES)
+
+
+def added_runs(diff: str) -> list[Run]:
+    """Group consecutive added lines per file, dropping comment-only lines."""
+    runs: list[Run] = []
+    path = ""
+    line_no = 0
+    current: Run | None = None
+    for raw in diff.splitlines():
+        if raw.startswith("+++ "):
+            target = raw[4:]
+            path = target[2:] if target.startswith("b/") else ""
+            current = None
+            continue
+        if raw.startswith("@@"):
+            match = re.search(r"\+(\d+)", raw)
+            line_no = int(match.group(1)) if match else 0
+            current = None
+            continue
+        if not raw.startswith("+"):
+            current = None
+            continue
+        this_line = line_no
+        line_no += 1
+        if not path.endswith(SCANNED_SUFFIXES) or path.startswith(SKIPPED_PREFIXES):
+            continue
+        text = raw[1:]
+        if is_comment(text):
+            continue
+        if current is None:
+            current = Run(path, this_line, [])
+            runs.append(current)
+        current.lines.append(text)
+    return runs
+
+
+def update_without_where(joined: str) -> int | None:
+    for match in UPDATE_SET.finditer(joined):
+        rest = joined[match.end():]
+        end = STATEMENT_END.search(rest)
+        statement = rest[: end.start()] if end else rest
+        if not WHERE.search(statement):
+            return match.start()
+    return None
+
+
+def scan_run(run: Run) -> list[Finding]:
+    # Join with single spaces; the patterns use \s+, so a keyword split across
+    # lines still matches. Offsets map each match back to its source line.
+    joined = " ".join(run.lines)
+    starts = []
+    offset = 0
+    for line in run.lines:
+        starts.append(offset)
+        offset += len(line) + 1
+
+    def finding(rule: str, position: int) -> Finding:
+        index = max(i for i, start in enumerate(starts) if start <= position)
+        snippet = re.sub(r"\s+", " ", joined[position : position + 120]).strip()
+        return Finding(run.path, run.start + index, rule, snippet)
+
+    findings = []
+    for rule, pattern in STATEMENT_RULES:
+        match = pattern.search(joined)
+        if match:
+            findings.append(finding(rule, match.start()))
+    if not any(f.rule == "DROP" for f in findings):
+        match = STRING_BUILT_DROP.search(joined)
+        if match:
+            findings.append(finding("DROP (string-built)", match.start()))
+    position = update_without_where(joined)
+    if position is not None:
+        findings.append(finding("UPDATE without WHERE", position))
+    for index, line in enumerate(run.lines):
+        if FILE_DELETE.search(line) and DATA_HINT.search(line):
+            findings.append(Finding(run.path, run.start + index, "data file delete", line.strip()))
+    return findings
+
+
+def scan_diff(diff: str) -> list[Finding]:
+    return [finding for run in added_runs(diff) for finding in scan_run(run)]
+
+
+def git_diff(base: str, head: str) -> str:
+    return subprocess.run(
+        ["git", "diff", "--unified=0", "--no-color", f"{base}...{head}"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--head", default="HEAD")
+    parser.add_argument("--approved", action="store_true", help="the approval label is set")
+    args = parser.parse_args(argv)
+
+    findings = scan_diff(git_diff(args.base, args.head))
+    if not findings:
+        print("No destructive schema or data statements added.")
+        return 0
+    for f in findings:
+        print(f"{f.path}:{f.line}: {f.rule}: {f.text}")
+    if args.approved:
+        print(f"{len(findings)} destructive statement(s) allowed by the approval label.")
+        return 0
+    print(
+        f"{len(findings)} destructive statement(s) found. This is major tier: "
+        "it needs a pre-migration backup, a tested restore, and Joe's "
+        "destructive-change-approved-by-joe label."
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
