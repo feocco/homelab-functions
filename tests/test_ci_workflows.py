@@ -35,7 +35,7 @@ def test_pull_request_workflow_runs_ruff_and_pyright():
     workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
     lint_job = indented_block(workflow, "  lint:")
     assert "    runs-on: ubuntu-latest" in lint_job
-    assert '          ./.venv/bin/python -m pip install -e ".[lint]"' in lint_job
+    assert '          ./.venv/bin/python -m pip install -e ".[test,lint]"' in lint_job
     assert "        run: ./.venv/bin/ruff check ." in lint_job
     assert "        run: ./.venv/bin/ruff format --check ." in lint_job
     assert "        run: ./.venv/bin/pyright" in lint_job
