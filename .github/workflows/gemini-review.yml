@@ -1,0 +1,151 @@
+# Pilot: automatic Gemini review comments on same-repository pull requests.
+# Posts as github-actions[bot] via GITHUB_TOKEN. Advisory during the pilot
+# (not a required check until it proves reliable).
+#
+# Pins:
+# - google-github-actions/run-gemini-cli@c8bfcfc10cf7ec12752cbb35395598f2f2eb920a (main, 2026-11-19)
+# - actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 (v6.1.0)
+# - Gemini CLI 0.70.0 (stable, 2026-11-19; newer 0.71.x is under the 7-day age floor)
+# - ghcr.io/github/github-mcp-server linux/amd64 v0.27.0 digest
+#
+# Do not use pull_request_target. Do not grant issues:write, id-token, or contents:write.
+
+name: Gemini PR Review
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request number to review
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: gemini-review-${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  gemini-review:
+    name: gemini-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       github.event.comment.user.type != 'Bot' &&
+       contains(github.event.comment.body, '@gemini-cli /review') &&
+       (github.event.comment.author_association == 'OWNER' ||
+        github.event.comment.author_association == 'MEMBER' ||
+        github.event.comment.author_association == 'COLLABORATOR')) ||
+      (github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Resolve pull request number
+        id: pr
+        env:
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          DISPATCH_PR: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          number="${EVENT_PR:-${ISSUE_NUMBER:-${DISPATCH_PR:-}}}"
+          if [[ ! "${number}" =~ ^[0-9]+$ ]]; then
+            echo "Could not resolve a pull request number."
+            exit 1
+          fi
+          echo "number=${number}" >> "${GITHUB_OUTPUT}"
+
+      - name: Skip fork pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          cross="$(gh pr view "${PR}" --repo "${GITHUB_REPOSITORY}" --json isCrossRepository --jq .isCrossRepository)"
+          if [[ "${cross}" == "true" ]]; then
+            echo "Skipping review of a fork pull request."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Prepare review context
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p .gemini
+          jq -n \
+            --arg repo "${REPOSITORY}" \
+            --arg pr "${PULL_REQUEST_NUMBER}" \
+            '{repository: $repo, pull_request_number: $pr}' > .gemini/context.json
+
+      - name: Run Gemini pull request review
+        id: gemini_pr_review
+        uses: google-github-actions/run-gemini-cli@c8bfcfc10cf7ec12752cbb35395598f2f2eb920a
+        env:
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
+          GITHUB_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        with:
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          gemini_cli_version: "0.70.0"
+          gemini_model: "gemini-3.1-flash-lite"
+          workflow_name: gemini-review
+          github_pr_number: ${{ steps.pr.outputs.number }}
+          settings: |-
+            {
+              "model": {
+                "maxSessionTurns": 25
+              },
+              "telemetry": {
+                "enabled": true,
+                "target": "local",
+                "outfile": ".gemini/telemetry.log"
+              },
+              "mcpServers": {
+                "github": {
+                  "command": "docker",
+                  "args": [
+                    "run",
+                    "-i",
+                    "--rm",
+                    "-e",
+                    "GITHUB_PERSONAL_ACCESS_TOKEN",
+                    "ghcr.io/github/github-mcp-server@sha256:cbca61d547beec9b819b26bbfe6ac66ba6b373f1d6b64e8291e346bf524633e2"
+                  ],
+                  "includeTools": [
+                    "add_comment_to_pending_review",
+                    "pull_request_read",
+                    "pull_request_review_write"
+                  ],
+                  "env": {
+                    "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
+                  }
+                }
+              },
+              "tools": {
+                "core": []
+              }
+            }
+          extensions: |
+            [
+              "https://github.com/gemini-cli-extensions/code-review"
+            ]
+          prompt: /pr-code-review

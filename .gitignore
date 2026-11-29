@@ -8,3 +8,8 @@ htmlcov/
 dist/
 build/
 *.egg-info/
+
+# gemini-cli settings
+.gemini/
+# GitHub App credentials (not used by this repo today)
+gha-creds-*.json
