@@ -7,6 +7,8 @@ from typing import cast
 from aiohttp.test_utils import AioHTTPTestCase
 from homelab.feedback import feedback_button
 from homelab.server import (
+    IMMEDIATE_DELIVERY_PRIORITY,
+    IMMEDIATE_DELIVERY_TTL,
     Config,
     HomeAssistantClient,
     build_service_data,
@@ -51,6 +53,17 @@ class ValidationTests(unittest.TestCase):
                     ],
                 }
             )
+
+    def test_immediate_delivery_constants_are_the_mobile_payload(self):
+        self.assertEqual(IMMEDIATE_DELIVERY_TTL, 0)
+        self.assertEqual(IMMEDIATE_DELIVERY_PRIORITY, "high")
+        data = build_service_data(
+            validate_notification_payload({"title": "Ping", "message": "Now"})
+        )["data"]
+        self.assertEqual(data["ttl"], 0)
+        self.assertEqual(data["priority"], "high")
+        self.assertEqual(data["ttl"], IMMEDIATE_DELIVERY_TTL)
+        self.assertEqual(data["priority"], IMMEDIATE_DELIVERY_PRIORITY)
 
     def test_builds_home_assistant_mobile_payload(self):
         notification = validate_notification_payload(

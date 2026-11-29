@@ -13,7 +13,7 @@ import logging
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Self, cast
+from typing import Any, Self
 from urllib.parse import urlsplit, urlunsplit
 
 from aiohttp import ClientSession, ClientTimeout, ClientWebSocketResponse, WSMsgType
@@ -233,9 +233,9 @@ class HomeAssistantWebSocketClient:
 
     def _finish_pending(self, payload: dict[str, Any]) -> None:
         message_id = payload.get("id")
-        if message_id is None:
+        if not isinstance(message_id, int):
             return
-        future = self._pending.pop(cast(int, message_id), None)
+        future = self._pending.pop(message_id, None)
         if not future:
             return
         if payload.get("success", False):
