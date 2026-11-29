@@ -123,8 +123,11 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
   `GROK_PEBBLE_WEBHOOK_URL` and `GROK_PEBBLE_WEBHOOK_KEY`. `double-click-hold`
   uses `GROK_PEBBLE_WORK_WEBHOOK_URL` and `GROK_PEBBLE_WORK_WEBHOOK_KEY`, which
   have no default. Any other gesture is rejected. Missing work configuration
-  returns 503 `work_webhook_not_configured` and must not forward to the
+  archives the delivery, returns 200 `accepted` with code
+  `work_webhook_not_configured`, and must not forward to the
   personal webhook. Do not add a second route for this split.
+  An empty speech-to-text result is also 200 `accepted` with code
+  `empty_transcript`; it is not a 502, and it is not forwarded.
 - Pebble audio is kept permanently in `homelab/pebble_archive.py`, byte for
   byte, keyed by ring. It never leaves the host: not in the JSON forward, not
   in logs, not through an MCP tool or client method. Do not log ring ids or

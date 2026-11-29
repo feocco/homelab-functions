@@ -291,6 +291,47 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("transcription", payload["original"])
         self.assertNotIn(AUDIO.decode(), json.dumps(payload))
 
+    async def test_empty_transcript_is_accepted_and_not_forwarded(self):
+        self.transcriber.text = ""
+        first = await self.post_multipart(
+            recordedAt=RECORDED_AT,
+            client="ring",
+            audio=AUDIO,
+            headers={"X-Index-Trigger": "single-click-hold", "X-Index-Delivery": "empty-stt"},
+        )
+        self.assertEqual(first.status, 200)
+        self.assertEqual(
+            await first.json(),
+            {
+                "status": "accepted",
+                "event_id": "empty-stt",
+                "duplicate": False,
+                "code": "empty_transcript",
+            },
+        )
+        self.assertEqual(len(self.transcriber.calls), 1)
+        self.assertEqual(self.forwarder.calls, [])
+        stored = list((self.root / "audio").rglob("*.m4a"))
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0].read_bytes(), AUDIO)
+        sidecar = stored[0].with_suffix(".json")
+        meta = json.loads(sidecar.read_text())
+        self.assertEqual(meta["transcript"], "")
+        self.assertEqual(meta["transcript_source"], "xai-stt")
+        second = await self.post_multipart(
+            recordedAt=RECORDED_AT,
+            client="ring",
+            audio=AUDIO,
+            headers={"X-Index-Trigger": "single-click-hold", "X-Index-Delivery": "empty-stt"},
+        )
+        self.assertEqual(second.status, 200)
+        self.assertEqual(
+            await second.json(),
+            {"status": "duplicate", "event_id": "empty-stt", "duplicate": True},
+        )
+        self.assertEqual(len(self.transcriber.calls), 1)
+        self.assertEqual(self.forwarder.calls, [])
+
     async def test_duplicate_event_does_not_forward_again_after_restart(self):
         first = await self.post_json(self.json_body())
         self.assertEqual(first.status, 200)
@@ -631,8 +672,11 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 json=self.json_body(event_type="single-click-hold"),
                 headers={"Authorization": f"Bearer {RING}"},
             )
-            self.assertEqual(response.status, 503)
-            self.assertEqual((await response.json())["error"]["code"], "webhook_not_configured")
+            self.assertEqual(response.status, 200)
+            body = await response.json()
+            self.assertEqual(body["status"], "accepted")
+            self.assertEqual(body["code"], "webhook_not_configured")
+            self.assertFalse(body["duplicate"])
         finally:
             await no_hook.close()
 
@@ -782,6 +826,30 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"grok-voice-transcribe-2.0", body)
         self.assertIn(AUDIO, body)
         self.assertNotIn(XAI_KEY.encode(), body)
+
+    async def test_real_transcriber_treats_empty_text_as_success(self):
+        async def take(request: web.Request) -> web.Response:
+            await request.read()
+            return web.json_response({"text": "  ", "duration": 2.112, "language": ""})
+
+        stub = web.Application()
+        stub.router.add_post("/stt", take)
+        server = TestServer(stub)
+        await server.start_server()
+        transcriber = XaiSpeechTranscriber(
+            XAI_KEY,
+            "grok-voice-transcribe-2.0",
+            5,
+            url=str(server.make_url("/stt")),
+        )
+        try:
+            result = await transcriber.transcribe(
+                AUDIO, filename="clip.m4a", content_type="audio/mp4"
+            )
+        finally:
+            await server.close()
+        self.assertEqual(result.text, "")
+        self.assertEqual(result.duration_seconds, 2.112)
 
     async def test_single_press_and_hold_forwards_to_the_personal_webhook(self):
         response = await self.post_json(
@@ -958,11 +1026,28 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     logger.removeHandler(handler)
                     await client.close()
+                first_status, first_body = outcomes[0]
+                second_status, second_body = outcomes[1]
+                self.assertEqual(first_status, 200)
+                self.assertEqual(
+                    first_body,
+                    {
+                        "status": "accepted",
+                        "event_id": f"work-missing-{index}",
+                        "duplicate": False,
+                        "code": "work_webhook_not_configured",
+                    },
+                )
+                self.assertEqual(second_status, 200)
+                self.assertEqual(
+                    second_body,
+                    {
+                        "status": "duplicate",
+                        "event_id": f"work-missing-{index}",
+                        "duplicate": True,
+                    },
+                )
                 for status, body in outcomes:
-                    self.assertEqual(status, 503)
-                    self.assertEqual(body["error"]["code"], "work_webhook_not_configured")
-                    for name in names:
-                        self.assertIn(name, body["error"]["message"])
                     encoded = json.dumps(body)
                     self.assertNotIn(WEBHOOK_KEY, encoded)
                     self.assertNotIn(WORK_WEBHOOK_KEY, encoded)
