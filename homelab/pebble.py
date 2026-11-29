@@ -1,10 +1,12 @@
 """Pebble Index ring relay.
 
 The phone posts multipart audio or JSON. This module turns that into a JSON
-event, keeps the audio file locally until a short TTL, and forwards only the
-JSON. single-click-hold goes to the personal Grok webhook. double-click-hold
-goes to the work Grok webhook. It never logs the ring token, webhook keys, or
-the xAI key.
+event, archives the audio permanently on the private data volume (see
+``homelab.pebble_archive``), and forwards only the JSON. Each ring has its own
+bearer token, which is how the relay knows which ring spoke: the Index webhook
+payload carries no device id. single-click-hold goes to the personal Grok
+webhook. double-click-hold goes to the work Grok webhook, on every ring. It
+never logs ring tokens, ring ids, transcripts, webhook keys, or the xAI key.
 """
 
 from __future__ import annotations
@@ -28,13 +30,15 @@ from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, FormData
 
+from .pebble_archive import ClipLocation, PebbleAudioArchive, validate_ring_id
+
 
 LOGGER = logging.getLogger("homelab-functions")
 
 DEFAULT_GROK_PEBBLE_WEBHOOK_URL = (
     "https://api2.cursor.sh/automations/webhook/e3f09362-8a64-5de6-989c-c5d4b75e6238"
 )
-DEFAULT_AUDIO_TTL_SECONDS = 24 * 60 * 60
+DEFAULT_RING_ID = "ring-1"
 DEFAULT_STT_URL = "https://api.x.ai/v1/stt"
 DEFAULT_STT_MODEL = "grok-voice-transcribe-2.0"
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
@@ -128,28 +132,73 @@ _PRESS_ROUTES_BY_TRIGGER = {route.trigger: route for route in PRESS_ROUTES}
 
 
 @dataclass(frozen=True)
+class RingToken:
+    """One ring's bearer token and the id its clips are archived under."""
+
+    ring_id: str
+    token: str
+
+
+def ring_tokens_from_env(primary_token: str, primary_ring_id: str, extra: str) -> tuple[RingToken, ...]:
+    """Build the ring table from ``PEBBLE_RING_TOKEN``/``PEBBLE_RING_ID`` plus ``PEBBLE_RING_TOKENS``.
+
+    ``extra`` is comma-separated ``ring_id=token`` pairs, for example
+    ``ring-2=<token>``. Raises ValueError on a malformed entry, a bad ring id,
+    or a repeated ring id or token, without echoing any token.
+    """
+
+    rings: list[RingToken] = []
+    if primary_token:
+        rings.append(RingToken(validate_ring_id(primary_ring_id or DEFAULT_RING_ID), primary_token))
+    for index, entry in enumerate(part.strip() for part in extra.split(",")):
+        if not entry:
+            continue
+        ring_id, separator, token = entry.partition("=")
+        if not separator or not token.strip():
+            raise ValueError(f"PEBBLE_RING_TOKENS entry {index} must be ring_id=token")
+        rings.append(RingToken(validate_ring_id(ring_id.strip()), token.strip()))
+    if len({ring.ring_id for ring in rings}) != len(rings):
+        raise ValueError("pebble ring ids must be unique")
+    if len({ring.token for ring in rings}) != len(rings):
+        raise ValueError("pebble ring tokens must be unique")
+    return tuple(rings)
+
+
+def ring_for_authorization(authorization: str, rings: tuple[RingToken, ...]) -> str | None:
+    """Return the ring id whose token matches, checking every ring in constant time."""
+
+    matched = None
+    for ring in rings:
+        if bearer_token_matches(authorization, ring.token):
+            matched = ring.ring_id
+    return matched
+
+
+@dataclass(frozen=True)
 class PebbleSettings:
-    ring_token: str
+    rings: tuple[RingToken, ...]
     webhook_url: str
     webhook_key: str
     work_webhook_url: str
     work_webhook_key: str
     xai_api_key: str
     xai_stt_model: str
-    audio_ttl_seconds: int
     timeout_seconds: float
 
     @classmethod
     def from_config(cls, config: Any) -> "PebbleSettings":
         return cls(
-            ring_token=config.pebble_ring_token,
+            rings=ring_tokens_from_env(
+                config.pebble_ring_token,
+                config.pebble_ring_id,
+                config.pebble_ring_tokens,
+            ),
             webhook_url=config.grok_pebble_webhook_url,
             webhook_key=config.grok_pebble_webhook_key,
             work_webhook_url=config.grok_pebble_work_webhook_url,
             work_webhook_key=config.grok_pebble_work_webhook_key,
             xai_api_key=config.xai_api_key,
             xai_stt_model=config.xai_stt_model,
-            audio_ttl_seconds=config.pebble_audio_ttl_seconds,
             timeout_seconds=config.request_timeout_seconds,
         )
 
@@ -337,11 +386,10 @@ def _require_text(value: str, field: str, *, limit: int) -> str:
 
 
 class PebbleLedger:
-    """Event-id dedupe plus local audio files. Dedupe rows outlive the audio TTL."""
+    """Event-id dedupe. Audio lives in ``PebbleAudioArchive``, not here."""
 
-    def __init__(self, path: str, audio_dir: str) -> None:
+    def __init__(self, path: str) -> None:
         self.path = path
-        self.audio_dir = audio_dir
         self._lock = threading.Lock()
         database = Path(path)
         database.parent.mkdir(parents=True, exist_ok=True)
@@ -354,13 +402,6 @@ class PebbleLedger:
                     status TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS audio_files (
-                    event_id TEXT PRIMARY KEY,
-                    path TEXT NOT NULL,
-                    expires_at TEXT NOT NULL,
-                    created_at TEXT NOT NULL
                 );
                 """
             )
@@ -414,48 +455,6 @@ class PebbleLedger:
     def release_pending(self) -> None:
         with self._transaction() as connection:
             connection.execute("DELETE FROM events WHERE status = 'pending'")
-
-    def store_audio(self, event_id: str, audio: bytes, *, ttl_seconds: int, now: datetime) -> Path:
-        root = Path(self.audio_dir).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        path = (root / f"{hashlib.sha256(event_id.encode()).hexdigest()}.m4a").resolve()
-        if not path.is_relative_to(root):
-            raise PebbleRequestError(
-                HTTPStatus.BAD_REQUEST,
-                "invalid_request",
-                "audio path escaped the storage directory",
-                detail="audio",
-            )
-        path.write_bytes(audio)
-        expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat(timespec="seconds")
-        created_at = now.isoformat(timespec="seconds")
-        with self._transaction() as connection:
-            connection.execute(
-                    """
-                    INSERT INTO audio_files (event_id, path, expires_at, created_at)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(event_id) DO UPDATE SET
-                        path = excluded.path,
-                        expires_at = excluded.expires_at
-                    """,
-                    (event_id, str(path), expires_at, created_at),
-                )
-        return path
-
-    def cleanup_expired(self, now: datetime) -> int:
-        stamp = now.isoformat(timespec="seconds")
-        with self._transaction() as connection:
-            rows = connection.execute(
-                "SELECT event_id, path FROM audio_files WHERE expires_at <= ?",
-                (stamp,),
-            ).fetchall()
-            for row in rows:
-                _unlink_audio(row["path"], Path(self.audio_dir).resolve())
-                connection.execute(
-                    "DELETE FROM audio_files WHERE event_id = ?",
-                    (row["event_id"],),
-                )
-            return len(rows)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -587,13 +586,11 @@ class XaiSpeechTranscriber:
         return Transcript(text=text.strip(), duration_seconds=duration_seconds)
 
 
-def prepare_pebble_storage(ledger_path: str, audio_dir: str) -> None:
-    """Recover interrupted claims and drop expired audio on process startup."""
+def prepare_pebble_storage(ledger_path: str) -> None:
+    """Recover interrupted claims on process startup."""
 
     if Path(ledger_path).exists():
-        ledger = PebbleLedger(ledger_path, audio_dir)
-        ledger.release_pending()
-        ledger.cleanup_expired(datetime.now(timezone.utc))
+        PebbleLedger(ledger_path).release_pending()
 
 
 async def read_pebble_request(request: Any) -> tuple[dict[str, Any], bytes | None, str, str]:
@@ -615,24 +612,24 @@ async def relay_event(
     *,
     settings: PebbleSettings,
     ledger: PebbleLedger,
+    archive: PebbleAudioArchive,
     forwarder: Any,
     transcriber: Any | None,
 ) -> dict[str, Any]:
-    if not settings.ring_token:
+    if not settings.rings:
         raise PebbleRequestError(
             HTTPStatus.SERVICE_UNAVAILABLE,
             "pebble_not_configured",
             "PEBBLE_RING_TOKEN is not configured",
         )
-    authorization = request.headers.get("Authorization", "")
-    if not bearer_token_matches(authorization, settings.ring_token):
+    ring_id = ring_for_authorization(request.headers.get("Authorization", ""), settings.rings)
+    if ring_id is None:
         raise PebbleRequestError(
             HTTPStatus.UNAUTHORIZED,
             "unauthorized",
             "Invalid or missing pebble bearer token",
         )
 
-    ledger.cleanup_expired(datetime.now(timezone.utc))
     fields, audio, filename, content_type = await read_pebble_request(request)
     now = datetime.now(timezone.utc)
     event = _normalize(fields, audio, request.headers, now=now)
@@ -664,14 +661,8 @@ async def relay_event(
             detail="event_id",
         )
     try:
+        clip = _archive_clip(archive, ring_id, event, audio, filename, content_type, fields, request.headers, now)
         webhook_url, webhook_key = require_webhook(settings, route)
-        if audio is not None:
-            ledger.store_audio(
-                event["event_id"],
-                audio,
-                ttl_seconds=settings.audio_ttl_seconds,
-                now=now,
-            )
         transcript_text = event["transcript"]
         if needs_transcript:
             active = transcriber or XaiSpeechTranscriber(
@@ -682,7 +673,9 @@ async def relay_event(
             transcribed = await active.transcribe(audio or b"", filename=filename, content_type=content_type)
             transcript_text = transcribed.text
             duration = transcribed.duration_seconds
-        payload = _forward_payload(event, transcript_text or "", duration, fields)
+            if clip is not None:
+                archive.set_transcript(clip, transcript_text, "xai-stt")
+        payload = _forward_payload(event, ring_id, transcript_text or "", duration, fields)
         await forwarder.post_json(webhook_url, webhook_key, payload)
     except Exception:
         ledger.release(event["event_id"])
@@ -695,6 +688,35 @@ async def relay_event(
         route.destination,
     )
     return {"status": "forwarded", "event_id": event["event_id"], "duplicate": False}
+
+
+def _archive_clip(
+    archive: PebbleAudioArchive,
+    ring_id: str,
+    event: dict[str, Any],
+    audio: bytes | None,
+    filename: str,
+    content_type: str,
+    fields: dict[str, Any],
+    headers: Any,
+    now: datetime,
+) -> ClipLocation | None:
+    if audio is None:
+        return None
+    return archive.store(
+        ring_id=ring_id,
+        event_id=event["event_id"],
+        gesture=event["event_type"],
+        recorded_at=event["timestamp"],
+        received_at=now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        audio=audio,
+        content_type=content_type,
+        original_filename=filename,
+        transcript=event["transcript"],
+        transcript_source=None if event["transcript"] is None else "ring",
+        fields={key: value for key, value in fields.items() if isinstance(value, (str, int, float))},
+        headers=headers,
+    )
 
 
 def _normalize(
@@ -777,6 +799,7 @@ def _normalize(
 
 def _forward_payload(
     event: dict[str, Any],
+    ring_id: str,
     transcript: str,
     duration: float | None,
     fields: dict[str, Any],
@@ -788,6 +811,7 @@ def _forward_payload(
         "timestamp": event["timestamp"],
         "transcript": transcript,
         "audio_duration_seconds": duration,
+        "ring_id": ring_id,
     }
     for key, value in original.items():
         if key not in payload:
@@ -947,19 +971,6 @@ def _ensure_request_body_within_limit(request: Any) -> None:
             "request_too_large",
             "Pebble request body is too large",
         )
-
-
-def _unlink_audio(path_text: str, root: Path) -> None:
-    try:
-        path = Path(path_text).resolve()
-    except OSError:
-        return
-    if not path.is_relative_to(root):
-        return
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        LOGGER.warning("pebble audio cleanup failed")
 
 
 def _utc_now() -> str:

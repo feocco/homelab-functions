@@ -601,7 +601,7 @@ _PEBBLE_MULTIPART_SCHEMA: dict[str, Any] = {
         "audio": {
             "type": "string",
             "format": "binary",
-            "description": "AAC audio in an M4A container. Stored locally until TTL. Never forwarded.",
+            "description": "AAC audio in an M4A container. Archived permanently on this host, byte for byte. Never forwarded.",
         },
         **_PEBBLE_TEXT_PROPERTIES,
     },
@@ -628,10 +628,11 @@ HTTP_ONLY_OPERATIONS: tuple[HttpOnlyOperation, ...] = (
             "GROK_PEBBLE_WORK_WEBHOOK_URL and GROK_PEBBLE_WORK_WEBHOOK_KEY, which have no "
             "default. Any other gesture is rejected. A missing work webhook returns 503 "
             "work_webhook_not_configured and is not sent to the personal webhook. Only "
-            "allowlisted fields are forwarded. Raw audio stays on this host until its TTL. "
+            "allowlisted fields and the ring_id are forwarded. Raw audio is archived "
+            "permanently on this host, keyed by the ring whose token signed the request. "
             "Event timestamps must be within five minutes of the server clock, and the "
             "request body is limited to 9 MiB. "
-            f"The phone posts to {PEBBLE_PHONE_URL} with Authorization: Bearer $PEBBLE_RING_TOKEN. "
+            f"The phone posts to {PEBBLE_PHONE_URL} with Authorization: Bearer $PEBBLE_RING_TOKEN or a PEBBLE_RING_TOKENS entry. "
             "This route is HTTP-only. It is not a HomelabFunctionsClient method or an MCP tool."
         ),
         domain="Pebble",

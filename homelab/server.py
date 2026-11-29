@@ -45,8 +45,9 @@ from .feedback import (
 from .feedback_ledger import FeedbackLedger
 from .home_assistant import HomeAssistantConfig
 from .notification_ledger import NotificationLedger
+from .pebble_archive import PebbleAudioArchive
 from .pebble import (
-    DEFAULT_AUDIO_TTL_SECONDS,
+    DEFAULT_RING_ID,
     DEFAULT_GROK_PEBBLE_WEBHOOK_URL,
     DEFAULT_STT_MODEL,
     MAX_PEBBLE_BODY_BYTES,
@@ -106,6 +107,8 @@ class Config:
     homelab_catalog_path: str = "/app/config/service-catalog.json"
     homelab_smoke_signal_targets_path: str = "/app/config/smoke-signal-targets.json"
     pebble_ring_token: str = ""
+    pebble_ring_id: str = DEFAULT_RING_ID
+    pebble_ring_tokens: str = ""
     grok_pebble_webhook_url: str = DEFAULT_GROK_PEBBLE_WEBHOOK_URL
     grok_pebble_webhook_key: str = ""
     grok_pebble_work_webhook_url: str = ""
@@ -116,7 +119,6 @@ class Config:
     xai_stt_model: str = DEFAULT_STT_MODEL
     pebble_ledger_path: str = "/app/data/pebble-events.sqlite3"
     pebble_audio_dir: str = "/app/data/pebble-audio"
-    pebble_audio_ttl_seconds: int = DEFAULT_AUDIO_TTL_SECONDS
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -158,6 +160,8 @@ class Config:
                 "/app/config/smoke-signal-targets.json",
             ),
             pebble_ring_token=os.environ.get("PEBBLE_RING_TOKEN", ""),
+            pebble_ring_id=os.environ.get("PEBBLE_RING_ID", "").strip() or DEFAULT_RING_ID,
+            pebble_ring_tokens=os.environ.get("PEBBLE_RING_TOKENS", ""),
             grok_pebble_webhook_url=os.environ.get("GROK_PEBBLE_WEBHOOK_URL")
             or DEFAULT_GROK_PEBBLE_WEBHOOK_URL,
             grok_pebble_webhook_key=os.environ.get("GROK_PEBBLE_WEBHOOK_KEY", ""),
@@ -172,7 +176,6 @@ class Config:
                 "/app/data/pebble-events.sqlite3",
             ),
             pebble_audio_dir=os.environ.get("PEBBLE_AUDIO_DIR", "/app/data/pebble-audio"),
-            pebble_audio_ttl_seconds=_env_int("PEBBLE_AUDIO_TTL_SECONDS", DEFAULT_AUDIO_TTL_SECONDS),
         )
 
 
@@ -257,16 +260,6 @@ def load_dotenv(path: str = ".env") -> None:
                 continue
             key, value = line.split("=", 1)
             os.environ.setdefault(key.strip(), value.strip())
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise ConfigError(f"{name} must be an integer") from exc
 
 
 def env_bool(name: str, *, default: bool) -> bool:
@@ -674,16 +667,17 @@ def create_app(
     feedback_poster: Any | None = None,
     feedback_sleep: Any | None = None,
 ) -> web.Application:
+    pebble_settings = PebbleSettings.from_config(config)
     install_secret_redaction(
         config.homelab_functions_token,
-        config.pebble_ring_token,
+        *(ring.token for ring in pebble_settings.rings),
         config.grok_pebble_webhook_key,
         config.grok_pebble_work_webhook_key,
         config.grok_feedback_webhook_key,
         config.xai_api_key,
         config.ha_long_lived_token,
     )
-    prepare_pebble_storage(config.pebble_ledger_path, config.pebble_audio_dir)
+    prepare_pebble_storage(config.pebble_ledger_path)
     app = web.Application(middlewares=[feedback_cors_middleware])
     app[CONFIG_KEY] = config
     app[HA_CLIENT_KEY] = ha_client or HomeAssistantClient(config)
@@ -707,7 +701,11 @@ def create_app(
         )
         app.on_startup.append(start_action_recorder)
         app.on_cleanup.append(stop_action_recorder)
-    app[PEBBLE_STATE_KEY] = {"ledger": None}
+    app[PEBBLE_STATE_KEY] = {
+        "ledger": None,
+        "settings": pebble_settings,
+        "archive": PebbleAudioArchive(config.pebble_audio_dir),
+    }
     if pebble_forwarder is not None:
         app[PEBBLE_FORWARDER_KEY] = pebble_forwarder
     if pebble_transcriber is not None:
@@ -756,8 +754,9 @@ async def relay_pebble(request: web.Request) -> web.Response:
         limited_request = request.clone(client_max_size=MAX_PEBBLE_BODY_BYTES)
         result = await relay_event(
             limited_request,
-            settings=PebbleSettings.from_config(config),
+            settings=request.app[PEBBLE_STATE_KEY]["settings"],
             ledger=_pebble_ledger(request),
+            archive=request.app[PEBBLE_STATE_KEY]["archive"],
             forwarder=request.app.get(PEBBLE_FORWARDER_KEY) or _default_pebble_forwarder(config),
             transcriber=request.app.get(PEBBLE_TRANSCRIBER_KEY),
         )
@@ -779,7 +778,7 @@ def _pebble_ledger(request: web.Request) -> PebbleLedger:
     if isinstance(ledger, PebbleLedger):
         return ledger
     config = request.app[CONFIG_KEY]
-    ledger = PebbleLedger(config.pebble_ledger_path, config.pebble_audio_dir)
+    ledger = PebbleLedger(config.pebble_ledger_path)
     state["ledger"] = ledger
     return ledger
 

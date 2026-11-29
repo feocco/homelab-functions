@@ -210,7 +210,27 @@ the work webhook and fails with 503 `work_webhook_not_configured` when
 `GROK_PEBBLE_WORK_WEBHOOK_URL` or `GROK_PEBBLE_WORK_WEBHOOK_KEY` is unset.
 Any other gesture is rejected. Events more than five minutes from the server
 clock are rejected. The server does not forward the audio file, and the route
-rejects bodies over 9 MiB. See
+rejects bodies over 9 MiB. The forward also carries `ring_id`, the ring whose
+token signed the request. Routing is the same on every ring.
+
+Every recording is kept permanently under `PEBBLE_AUDIO_DIR` as
+`<ring_id>/<YYYY>/<MM>/<DD>/<stamp>_<eventhash>.m4a`, byte for byte as the
+ring uploaded it, with a JSON sidecar beside it (event id, ring, gesture,
+times, transcript, sha256, codec, sample rate, channels, duration, and the
+Pebble fields and `X-Index-*` headers minus auth). A retried delivery lands on
+the same two files. The audio never leaves the host. To export a JSONL
+manifest for voice training:
+
+```bash
+docker compose exec homelab-functions \
+  python -m homelab.pebble_archive manifest --verify --out /app/data/pebble-manifest.jsonl
+```
+
+Each ring gets its own token, because the Index webhook payload has no device
+id. `PEBBLE_RING_TOKEN` is the first ring and archives as `PEBBLE_RING_ID`
+(default `ring-1`). More rings go in `PEBBLE_RING_TOKENS` as comma-separated
+`ring_id=token` pairs. Ring ids are 1 to 32 characters of `a-z`, `0-9` and
+`-`. A malformed or repeated entry stops the process at startup. See
 [Pebble ring relay](docs/architecture.md#pebble-ring-relay) for the tailnet
 fallback and the homelab-config follow-up.
 
@@ -275,6 +295,8 @@ NOTIFICATION_ACTION_RECORDER_ENABLED=true
 HOMELAB_CATALOG_PATH=/app/config/service-catalog.json
 HOMELAB_SMOKE_SIGNAL_TARGETS_PATH=/app/config/smoke-signal-targets.json
 PEBBLE_RING_TOKEN=replace_me
+PEBBLE_RING_ID=ring-1
+PEBBLE_RING_TOKENS=
 GROK_PEBBLE_WEBHOOK_KEY=replace_me
 GROK_PEBBLE_WEBHOOK_URL=https://api2.cursor.sh/automations/webhook/e3f09362-8a64-5de6-989c-c5d4b75e6238
 GROK_PEBBLE_WORK_WEBHOOK_URL=
@@ -283,7 +305,6 @@ XAI_API_KEY=
 XAI_STT_MODEL=grok-voice-transcribe-2.0
 PEBBLE_LEDGER_PATH=/app/data/pebble-events.sqlite3
 PEBBLE_AUDIO_DIR=/app/data/pebble-audio
-PEBBLE_AUDIO_TTL_SECONDS=86400
 GROK_FEEDBACK_WEBHOOK_URL=
 GROK_FEEDBACK_WEBHOOK_KEY=
 ```
