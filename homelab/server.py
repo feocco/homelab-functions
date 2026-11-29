@@ -19,12 +19,21 @@ from .access import (
     ACCESS_VECTOR,
     ERROR_RESPONSE_SCHEMA,
     HTTP_ONLY_OPERATIONS,
+    IDP_GATED_ENDPOINTS,
     PUBLIC_ENDPOINTS,
     AccessOperation,
     AccessParameter,
     to_jsonable,
 )
 from .action_recorder import NotificationActionRecorder
+from .catchup import (
+    LISTEN_PATH_PREFIX,
+    CatchupError,
+    CatchupStore,
+    XaiSpeech,
+    assert_no_secrets,
+    spoken_script,
+)
 from .docs_page import DOCS_HEADERS, service_docs_html
 from .feedback import (
     FEEDBACK_WEBHOOK_KEY_ENV,
@@ -134,6 +143,8 @@ class Config:
     second_eye_app_id: str = ""
     second_eye_app_private_key: str = ""
     second_eye_repo_allowlist: str = ""
+    catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
+    catchup_voice_id: str = "eve"
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -194,6 +205,10 @@ class Config:
             second_eye_app_id=os.environ.get(APP_ID_ENV, "").strip(),
             second_eye_app_private_key=normalize_private_key(os.environ.get(PRIVATE_KEY_ENV, "")),
             second_eye_repo_allowlist=os.environ.get(ALLOWLIST_ENV, "").strip(),
+            catchup_public_base_url=os.environ.get(
+                "CATCHUP_PUBLIC_BASE_URL", "https://homelab-functions.home.feocco.com"
+            ).rstrip("/"),
+            catchup_voice_id=os.environ.get("CATCHUP_VOICE_ID", "eve").strip() or "eve",
         )
 
 
@@ -662,6 +677,8 @@ def _register_protected_routes(app: web.Application) -> None:
         "list_workflow_reports": list_workflow_reports,
         "get_workflow_report": get_workflow_report,
         "post_pr_review": post_pr_review,
+        "post_status_update": post_status_update,
+        "send_catchup": send_catchup,
     }
     declared = {operation.operation_id for operation in ACCESS_VECTOR}
     registered = set(handlers)
@@ -691,6 +708,7 @@ def create_app(
     feedback_poster: Any | None = None,
     feedback_sleep: Any | None = None,
     github_reviewer: Any | None = None,
+    catchup_speech: Any | None = None,
 ) -> web.Application:
     pebble_settings = PebbleSettings.from_config(config)
     install_secret_redaction(
@@ -733,6 +751,32 @@ def create_app(
         "settings": pebble_settings,
         "archive": PebbleAudioArchive(config.pebble_audio_dir),
     }
+    known_secrets = (
+        config.homelab_functions_token,
+        *(ring.token for ring in pebble_settings.rings),
+        config.grok_pebble_webhook_key,
+        config.grok_pebble_work_webhook_key,
+        config.grok_feedback_webhook_key,
+        config.xai_api_key,
+        config.ha_long_lived_token,
+    )
+    app[CATCHUP_KEY] = Catchup(
+        app,
+        # Same SQLite file as the Pebble ledger, so the nightly backup already covers it.
+        CatchupStore(
+            config.pebble_ledger_path,
+            str(pathlib.Path(config.pebble_ledger_path).parent / "catchup-audio"),
+            known_secrets=tuple(value for value in known_secrets if value),
+        ),
+        catchup_speech
+        or XaiSpeech(
+            config.xai_api_key,
+            max(config.request_timeout_seconds, 30),
+            voice_id=config.catchup_voice_id,
+        ),
+    )
+    app.on_startup.append(start_catchup_sweeper)
+    app.on_cleanup.append(stop_catchup_sweeper)
     if pebble_forwarder is not None:
         app[PEBBLE_FORWARDER_KEY] = pebble_forwarder
     if pebble_transcriber is not None:
@@ -742,7 +786,51 @@ def create_app(
     _register_public_routes(app)
     _register_protected_routes(app)
     _register_http_only_routes(app)
+    _register_idp_gated_routes(app)
     return app
+
+
+def _register_idp_gated_routes(app: web.Application) -> None:
+    handlers = {"/listen/{token}": catchup_audio}
+    if set(handlers) != {endpoint.path for endpoint in IDP_GATED_ENDPOINTS}:
+        raise RuntimeError("IdP-gated handlers do not match IDP_GATED_ENDPOINTS")
+    for endpoint in IDP_GATED_ENDPOINTS:
+        app.router.add_route(endpoint.method, endpoint.path, handlers[endpoint.path])
+
+
+CATCHUP_SWEEP_INTERVAL_SECONDS = 3600
+CATCHUP_SWEEPER_TASK_KEY = web.AppKey("catchup_sweeper_task", asyncio.Task[None])
+
+
+async def start_catchup_sweeper(app: web.Application) -> None:
+    catchup = app[CATCHUP_KEY]
+
+    async def sweep_forever() -> None:
+        while True:
+            try:
+                sweep = asyncio.ensure_future(asyncio.to_thread(catchup.store.sweep_expired))
+                catchup.sweeps.add(sweep)
+                sweep.add_done_callback(catchup.sweeps.discard)
+                removed = await asyncio.shield(sweep)
+                if removed:
+                    LOGGER.info("catch-up sweeper removed=%s", removed)
+            except Exception:
+                LOGGER.exception("catch-up sweeper failed")
+            await asyncio.sleep(CATCHUP_SWEEP_INTERVAL_SECONDS)
+
+    app[CATCHUP_SWEEPER_TASK_KEY] = asyncio.create_task(sweep_forever(), name="catchup-sweeper")
+
+
+async def stop_catchup_sweeper(app: web.Application) -> None:
+    task = app.get(CATCHUP_SWEEPER_TASK_KEY)
+    if task is None:
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    await asyncio.gather(*app[CATCHUP_KEY].sweeps, return_exceptions=True)
 
 
 def _register_http_only_routes(app: web.Application) -> None:
@@ -775,6 +863,7 @@ async def stop_action_recorder(app: web.Application) -> None:
         await task
     except asyncio.CancelledError:
         pass
+    await asyncio.gather(*app[CATCHUP_KEY].sweeps, return_exceptions=True)
 
 
 async def relay_pebble(request: web.Request) -> web.Response:
@@ -788,6 +877,7 @@ async def relay_pebble(request: web.Request) -> web.Response:
             archive=request.app[PEBBLE_STATE_KEY]["archive"],
             forwarder=request.app.get(PEBBLE_FORWARDER_KEY) or _default_pebble_forwarder(config),
             transcriber=request.app.get(PEBBLE_TRANSCRIBER_KEY),
+            catchup=request.app[CATCHUP_KEY],
         )
     except web.HTTPRequestEntityTooLarge:
         return error_response(
@@ -798,7 +888,212 @@ async def relay_pebble(request: web.Request) -> web.Response:
     except PebbleRequestError as exc:
         LOGGER.warning("pebble relay rejected code=%s", exc.code)
         return error_response(exc.status, exc.code, str(exc), detail=exc.detail)
+    except CatchupError as exc:
+        LOGGER.warning("pebble catch-up failed code=%s", exc.code)
+        return error_response(HTTPStatus.BAD_GATEWAY, exc.code, str(exc))
+    except (asyncio.TimeoutError, HomeAssistantError):
+        LOGGER.warning("pebble catch-up notification failed")
+        return error_response(HTTPStatus.BAD_GATEWAY, "ha_error", "Catch-up notification failed")
     return web.json_response(result)
+
+
+class Catchup:
+    """Speak the latest status to Joe and link his next ring reply to its question."""
+
+    def __init__(self, app: web.Application, store: CatchupStore, speech: Any) -> None:
+        self.app = app
+        self.store = store
+        self.speech = speech
+        self.not_found = NotFoundLimiter()
+        # Cancelling a task does not stop its to_thread work, so shutdown waits
+        # for a sweep that is already running before the data dir goes away.
+        self.sweeps: set[asyncio.Future[int]] = set()
+
+    async def deliver(self, *, test: bool = False, trigger: str = "api") -> dict[str, Any]:
+        config = self.app[CONFIG_KEY]
+        status = self.store.latest_status()
+        script = spoken_script(status)
+        preview = (status.text if status else "No status update yet.")[:240]
+        assert_no_secrets(f"{script}\n{preview}", self.store.known_secrets)
+        audio = await self.speech.speak(script)
+        token = self.store.save_audio(audio, status)
+        url = f"{config.catchup_public_base_url}{LISTEN_PATH_PREFIX}{token}"
+        notification: dict[str, Any] = {
+            "title": "Test: bot catch-up" if test else "Bot catch-up",
+            "message": f"Tap to listen. {preview}",
+            "tag": "bot-catchup",
+            "group": "bot-catchup",
+            "url": url,
+            "feedback": False,
+            "recipient": "joe",
+            "notify_service": config.ha_notify_joe_service,
+        }
+        service_data = build_service_data(notification)
+        # The ledger is readable by every broker caller, so it never stores the link token.
+        stored_notification = {**notification, "url": _redact_listen_link(url)}
+        stored_service_data = json.loads(_redact_listen_link(json.dumps(service_data)))
+        ledger = self.app[LEDGER_KEY]
+        notification_id = ledger.begin_notification(stored_notification)
+        try:
+            context_id = await self.app[HA_CLIENT_KEY].send_notification(
+                service_data, notify_service=config.ha_notify_joe_service
+            )
+        except BaseException:
+            ledger.fail_notification(notification_id)
+            raise
+        record = ledger.finish_notification(
+            notification_id, stored_notification, stored_service_data, ha_context_id=context_id
+        )
+        if status is not None:
+            self.store.mark_asked(status)
+        LOGGER.info(
+            "catch-up sent trigger=%s has_question=%s", trigger, bool(status and status.question)
+        )
+        return {
+            "status": "sent",
+            "notification_id": record["id"],
+            "status_update_id": None if status is None else status.id,
+            "question_id": None if status is None else status.question_id,
+        }
+
+    async def on_ring_request(self, *, ring_id: str, event_id: str) -> dict[str, Any]:
+        result = await self.deliver(trigger="ring")
+        return {**result, "ring_id": ring_id, "event_id": event_id}
+
+    def link_reply(self, event_id: str) -> dict[str, Any] | None:
+        link = self.store.link_reply(event_id)
+        return None if link is None else link.as_json()
+
+
+CATCHUP_KEY = web.AppKey("catchup", Catchup)
+
+
+async def post_status_update(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "Request body must be a JSON object")
+    if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "text is required", detail="text")
+    optional = {}
+    for field in ("question", "question_id", "source"):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", f"{field} must be a string", detail=field)
+        optional[field] = value
+    try:
+        status = request.app[CATCHUP_KEY].store.post_status(payload["text"], **optional)
+    except CatchupError as exc:
+        return error_response(HTTPStatus.BAD_REQUEST, exc.code, str(exc))
+    return web.json_response({"status": "stored", "status_update": status.__dict__})
+
+
+async def send_catchup(request: web.Request) -> web.Response:
+    payload: Any = {}
+    if request.can_read_body:
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "Request body must be a JSON object")
+    test = payload.get("test", False) if isinstance(payload, dict) else None
+    if not isinstance(test, bool):
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "test must be a boolean", detail="test")
+    try:
+        result = await request.app[CATCHUP_KEY].deliver(test=test)
+    except CatchupError as exc:
+        status = HTTPStatus.SERVICE_UNAVAILABLE if exc.code == "tts_not_configured" else HTTPStatus.BAD_GATEWAY
+        return error_response(status, exc.code, str(exc))
+    except asyncio.TimeoutError:
+        return error_response(HTTPStatus.GATEWAY_TIMEOUT, "ha_timeout", "Timed out calling Home Assistant")
+    except HomeAssistantError:
+        return error_response(HTTPStatus.BAD_GATEWAY, "ha_error", "Home Assistant rejected the notification request")
+    return web.json_response(result)
+
+
+_LISTEN_HEADERS = {
+    "Cache-Control": "private, no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+def _redact_listen_link(text: str) -> str:
+    return _LISTEN_LINK_RE.sub(r"\1[redacted]", text)
+
+
+_LISTEN_LINK_RE = re.compile(r"(/listen/)[A-Za-z0-9_-]+")
+
+
+class NotFoundLimiter:
+    """Per-client cap on failed link lookups, plus a global cap as a backstop.
+
+    The client key is the last X-Forwarded-For hop (the address Caddy saw) or
+    the socket peer. A caller that skips Caddy can vary that header, which the
+    global cap still bounds.
+    """
+
+    def __init__(self, *, per_client: int = 10, total: int = 100, window_seconds: float = 600) -> None:
+        self.per_client = per_client
+        self.total = total
+        self.window_seconds = window_seconds
+        self._misses: dict[str, list[float]] = {}
+
+    def blocked(self, client: str, now: float) -> bool:
+        self._expire(now)
+        total = sum(len(stamps) for stamps in self._misses.values())
+        return len(self._misses.get(client, ())) >= self.per_client or total >= self.total
+
+    def record_miss(self, client: str, now: float) -> None:
+        self._misses.setdefault(client, []).append(now)
+
+    def _expire(self, now: float) -> None:
+        cutoff = now - self.window_seconds
+        for client in list(self._misses):
+            kept = [stamp for stamp in self._misses[client] if stamp > cutoff]
+            if kept:
+                self._misses[client] = kept
+            else:
+                del self._misses[client]
+
+
+def _listen_client(request: web.Request) -> str:
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+    return hops[-1] if hops else (request.remote or "unknown")
+
+
+def _listen_not_found() -> web.Response:
+    return web.json_response(
+        {"error": {"code": "not_found", "message": "Not found"}},
+        status=HTTPStatus.NOT_FOUND.value,
+        headers=_LISTEN_HEADERS,
+    )
+
+
+async def catchup_audio(request: web.Request) -> web.StreamResponse:
+    catchup = request.app[CATCHUP_KEY]
+    client = _listen_client(request)
+    now = asyncio.get_running_loop().time()
+    if catchup.not_found.blocked(client, now):
+        return web.json_response(
+            {"error": {"code": "rate_limited", "message": "Too many failed lookups"}},
+            status=HTTPStatus.TOO_MANY_REQUESTS.value,
+            headers={**_LISTEN_HEADERS, "Retry-After": str(int(catchup.not_found.window_seconds))},
+        )
+    # Fail closed (ADR 0002): no Authentik identity means 401 before any token
+    # lookup, so the answer says nothing about the token.
+    if not request.headers.get(IDP_GATED_ENDPOINTS[0].identity_header, "").strip():
+        catchup.not_found.record_miss(client, now)
+        return web.json_response(
+            {"error": {"code": "unauthorized", "message": "Sign in required"}},
+            status=HTTPStatus.UNAUTHORIZED.value,
+            headers=_LISTEN_HEADERS,
+        )
+    path = catchup.store.audio_path(request.match_info["token"])
+    if path is None:
+        catchup.not_found.record_miss(client, now)
+        return _listen_not_found()
+    return web.FileResponse(path, headers={**_LISTEN_HEADERS, "Content-Type": "audio/mpeg"})
 
 
 def _pebble_ledger(request: web.Request) -> PebbleLedger:
