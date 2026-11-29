@@ -1045,10 +1045,16 @@ def _listen_not_found() -> web.Response:
     )
 
 
+# A shorter value is a placeholder or a mistake, never a real proxy secret.
+MIN_PROXY_SECRET_LENGTH = 32
+
+
 def _came_through_caddy(request: web.Request) -> bool:
     secret = request.app[CONFIG_KEY].proxy_secret
+    if len(secret) < MIN_PROXY_SECRET_LENGTH:
+        return False
     sent = request.headers.get(IDP_GATED_ENDPOINTS[0].proxy_auth_header, "")
-    return bool(secret) and hmac.compare_digest(sent.encode(), secret.encode())
+    return hmac.compare_digest(sent.encode(), secret.encode())
 
 
 async def catchup_audio(request: web.Request) -> web.StreamResponse:

@@ -7,7 +7,7 @@ import sys
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import cast
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -330,17 +330,25 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.listen("/listen/" + live)).status, 200)
 
     async def test_identity_routes_fail_closed_when_the_proxy_secret_is_unset(self):
-        unset = Path(self.tmp.name) / "unset"
-        unset.mkdir()
+        await self.assert_every_request_refused(proxy_secret="")
+
+    async def test_placeholder_proxy_secrets_count_as_unset(self):
+        # The public repo declares the key empty; a short or placeholder value
+        # that leaked into the overlay must not become a guessable secret.
+        for placeholder in ("replace_me", "x" * 31):
+            await self.assert_every_request_refused(proxy_secret=placeholder)
+
+    async def assert_every_request_refused(self, *, proxy_secret):
+        data = Path(mkdtemp(dir=self.tmp.name))
         app = create_app(
-            make_config(unset, proxy_secret=""),
+            make_config(data, proxy_secret=proxy_secret),
             ha_client=cast(HomeAssistantClient, self.ha),
             pebble_forwarder=self.forwarder,
             catchup_speech=self.speech,
         )
         async with TestClient(TestServer(app)) as client:
             live = app[CATCHUP_KEY].store.save_audio(MP3, None)
-            for proxy in ("", PROXY):
+            for proxy in ("", PROXY, proxy_secret):
                 response = await client.get(
                     "/listen/" + live,
                     headers={"X-Homelab-Proxy-Auth": proxy, "X-Authentik-Username": "joe"},
