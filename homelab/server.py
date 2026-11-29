@@ -131,6 +131,7 @@ class Config:
     pebble_audio_dir: str = "/app/data/pebble-audio"
     catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
     catchup_voice_id: str = "eve"
+    proxy_secret: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -192,6 +193,7 @@ class Config:
                 "CATCHUP_PUBLIC_BASE_URL", "https://homelab-functions.home.feocco.com"
             ).rstrip("/"),
             catchup_voice_id=os.environ.get("CATCHUP_VOICE_ID", "eve").strip() or "eve",
+            proxy_secret=os.environ.get("HOMELAB_FUNCTIONS_PROXY_SECRET", "").strip(),
         )
 
 
@@ -733,6 +735,7 @@ def create_app(
         config.grok_feedback_webhook_key,
         config.xai_api_key,
         config.ha_long_lived_token,
+        config.proxy_secret,
     )
     app[CATCHUP_KEY] = Catchup(
         app,
@@ -775,12 +778,15 @@ CATCHUP_SWEEPER_TASK_KEY = web.AppKey("catchup_sweeper_task", asyncio.Task[None]
 
 
 async def start_catchup_sweeper(app: web.Application) -> None:
-    store = app[CATCHUP_KEY].store
+    catchup = app[CATCHUP_KEY]
 
     async def sweep_forever() -> None:
         while True:
             try:
-                removed = await asyncio.to_thread(store.sweep_expired)
+                sweep = asyncio.ensure_future(asyncio.to_thread(catchup.store.sweep_expired))
+                catchup.sweeps.add(sweep)
+                sweep.add_done_callback(catchup.sweeps.discard)
+                removed = await asyncio.shield(sweep)
                 if removed:
                     LOGGER.info("catch-up sweeper removed=%s", removed)
             except Exception:
@@ -799,6 +805,7 @@ async def stop_catchup_sweeper(app: web.Application) -> None:
         await task
     except asyncio.CancelledError:
         pass
+    await asyncio.gather(*app[CATCHUP_KEY].sweeps, return_exceptions=True)
 
 
 def _register_http_only_routes(app: web.Application) -> None:
@@ -831,6 +838,7 @@ async def stop_action_recorder(app: web.Application) -> None:
         await task
     except asyncio.CancelledError:
         pass
+    await asyncio.gather(*app[CATCHUP_KEY].sweeps, return_exceptions=True)
 
 
 async def relay_pebble(request: web.Request) -> web.Response:
@@ -872,6 +880,9 @@ class Catchup:
         self.store = store
         self.speech = speech
         self.not_found = NotFoundLimiter()
+        # Cancelling a task does not stop its to_thread work, so shutdown waits
+        # for a sweep that is already running before the data dir goes away.
+        self.sweeps: set[asyncio.Future[int]] = set()
 
     async def deliver(self, *, test: bool = False, trigger: str = "api") -> dict[str, Any]:
         config = self.app[CONFIG_KEY]
@@ -1034,6 +1045,12 @@ def _listen_not_found() -> web.Response:
     )
 
 
+def _came_through_caddy(request: web.Request) -> bool:
+    secret = request.app[CONFIG_KEY].proxy_secret
+    sent = request.headers.get(IDP_GATED_ENDPOINTS[0].proxy_auth_header, "")
+    return bool(secret) and hmac.compare_digest(sent.encode(), secret.encode())
+
+
 async def catchup_audio(request: web.Request) -> web.StreamResponse:
     catchup = request.app[CATCHUP_KEY]
     client = _listen_client(request)
@@ -1044,9 +1061,13 @@ async def catchup_audio(request: web.Request) -> web.StreamResponse:
             status=HTTPStatus.TOO_MANY_REQUESTS.value,
             headers={**_LISTEN_HEADERS, "Retry-After": str(int(catchup.not_found.window_seconds))},
         )
-    # Fail closed (ADR 0002): no Authentik identity means 401 before any token
-    # lookup, so the answer says nothing about the token.
-    if not request.headers.get(IDP_GATED_ENDPOINTS[0].identity_header, "").strip():
+    # Fail closed (ADR 0002, HL-SEC-011): without Caddy's proxy secret the
+    # identity header may be forged, and without an identity nobody signed in.
+    # Both answer 401 before any token lookup, so the answer says nothing about
+    # the token.
+    if not _came_through_caddy(request) or not request.headers.get(
+        IDP_GATED_ENDPOINTS[0].identity_header, ""
+    ).strip():
         catchup.not_found.record_miss(client, now)
         return web.json_response(
             {"error": {"code": "unauthorized", "message": "Sign in required"}},

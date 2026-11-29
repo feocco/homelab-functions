@@ -27,6 +27,9 @@ from homelab.server import CATCHUP_KEY, HomeAssistantClient, create_app
 
 from test_pebble_relay import BROKER, RING, XAI_KEY, FakeForwarder, make_config, recorded_at
 
+PROXY = "caddy-proxy-secret-for-tests-0123456789abcdef"
+VIA_CADDY = {"X-Homelab-Proxy-Auth": PROXY}
+
 MP3 = b"ID3" + b"\x00" * 2048
 
 
@@ -157,7 +160,7 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         self.speech = FakeSpeech()
         self.ha = FakeHomeAssistant()
         app = self.app = create_app(
-            make_config(Path(self.tmp.name)),
+            make_config(Path(self.tmp.name), proxy_secret=PROXY),
             ha_client=cast(HomeAssistantClient, self.ha),
             pebble_forwarder=self.forwarder,
             catchup_speech=self.speech,
@@ -259,7 +262,9 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.ha.sent[0][1]["title"], "Test: bot catch-up")
 
     async def listen(self, path, **headers):
-        return await self.client.get(path, headers={"X-Authentik-Username": "joe", **headers})
+        return await self.client.get(
+            path, headers={**VIA_CADDY, "X-Authentik-Username": "joe", **headers}
+        )
 
     @property
     def catchup(self):
@@ -300,12 +305,47 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         answers = set()
         for token in (live, "a" * 32, "short"):
             for headers in ({}, {"X-Authentik-Username": ""}, {"X-Authentik-Username": "  "}):
-                response = await self.client.get("/listen/" + token, headers=headers)
+                response = await self.client.get(
+                    "/listen/" + token, headers={**VIA_CADDY, **headers}
+                )
                 answers.add((response.status, await response.text()))
                 self.assertEqual(response.headers["Cache-Control"], "private, no-store")
                 self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
         self.assertEqual(len(answers), 1)
         self.assertEqual(answers.pop()[0], 401)
+
+    async def test_identity_headers_sent_without_caddys_proxy_secret_are_refused(self):
+        # HL-SEC-011: a caller on :8091 or host.docker.internal:8091 can send
+        # any X-Authentik-* header, so the identity counts only with the secret.
+        live = self.catchup.store.save_audio(MP3, None)
+        refused = [
+            await self.client.get("/listen/" + live, headers={"X-Authentik-Username": "joe"}),
+            await self.listen("/listen/" + live, **{"X-Homelab-Proxy-Auth": "wrong"}),
+            await self.listen("/listen/" + live, **{"X-Homelab-Proxy-Auth": PROXY[:-1]}),
+            await self.listen("/listen/" + live, **{"X-Homelab-Proxy-Auth": ""}),
+        ]
+        self.assertEqual({response.status for response in refused}, {401})
+        for response in refused:
+            self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+        self.assertEqual((await self.listen("/listen/" + live)).status, 200)
+
+    async def test_identity_routes_fail_closed_when_the_proxy_secret_is_unset(self):
+        unset = Path(self.tmp.name) / "unset"
+        unset.mkdir()
+        app = create_app(
+            make_config(unset, proxy_secret=""),
+            ha_client=cast(HomeAssistantClient, self.ha),
+            pebble_forwarder=self.forwarder,
+            catchup_speech=self.speech,
+        )
+        async with TestClient(TestServer(app)) as client:
+            live = app[CATCHUP_KEY].store.save_audio(MP3, None)
+            for proxy in ("", PROXY):
+                response = await client.get(
+                    "/listen/" + live,
+                    headers={"X-Homelab-Proxy-Auth": proxy, "X-Authentik-Username": "joe"},
+                )
+                self.assertEqual(response.status, 401)
 
     async def test_link_route_is_get_only_with_no_listing(self):
         token = self.catchup.store.save_audio(MP3, None)

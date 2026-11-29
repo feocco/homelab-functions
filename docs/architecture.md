@@ -314,8 +314,13 @@ status with Grok TTS and notifies Joe. The notification opens
 puts every path except `/v1/*` and `/health` behind
 Authentik forward auth for this hostname, restricted to `homelab-owners`.
 Caddy strips client `X-Authentik-*` headers and copies Authentik's, and the
-handler answers 401, before any token lookup, when `X-Authentik-Username` is
-missing or empty (fail closed, ADR 0002). The link token is a
+handler answers 401, before any token lookup, unless `X-Homelab-Proxy-Auth`
+matches `HOMELAB_FUNCTIONS_PROXY_SECRET` (constant-time compare) and
+`X-Authentik-Username` is non-empty (fail closed, ADR 0002). Only Caddy's
+authenticated handle sets the proxy header, after forward auth, so a caller
+that reaches :8091 directly (tailscale-serve or `host.docker.internal`) can't
+forge the identity (HL-SEC-011). With the secret unset, every `/listen`
+request gets 401. The link token is a
 second factor: 24 bytes from `secrets` (192 bits), stored only as its sha256
 (row key and file name), valid for 7 days, then deleted with its MP3 by an
 hourly sweeper. Unknown, expired, malformed and file-missing tokens get the same 404 with `Cache-Control: private, no-store` and `Referrer-Policy: no-referrer`.
