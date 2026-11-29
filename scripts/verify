@@ -21,6 +21,8 @@ LOCAL_JOBS=(test lint)
 ALL_JOBS=(test lint migration-guard)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
+# shellcheck source=verify-venv.sh
+source "${ROOT}/scripts/verify-venv.sh"
 
 pick_python() {
   local candidate
@@ -45,7 +47,7 @@ venv() {
   fi
   if [[ ! -f "${VENV}/.verify-ready" ]]; then
     echo "verify: installing .[test,lint] into ${VENV}" >&2
-    "${python}" -m venv --clear "${VENV}"
+    verify_create_venv "${VENV}" "${python}"
     "${VENV}/bin/python" -m pip install -q -e ".[test,lint]"
     touch "${VENV}/.verify-ready"
   fi
