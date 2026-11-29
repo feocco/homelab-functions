@@ -10,6 +10,7 @@ question. Each question is answered at most once.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import secrets
 import sqlite3
@@ -40,7 +41,19 @@ _WORD_RE = re.compile(r"[a-z']+")
 _URL_RE = re.compile(r"https?://\S+")
 _MARKDOWN_RE = re.compile(r"[*_`#>]+")
 _SENTENCE_RE = re.compile(r"[^.!?]*[.!?]+")
-_AUDIO_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32}$")
+_AUDIO_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32}")
+AUDIO_TOKEN_BYTES = 24  # 192 bits from secrets (the OS CSPRNG); 32 url-safe characters.
+LISTEN_PATH_PREFIX = "/listen/"
+# Token-shaped strings that must never be spoken or put in a notification:
+# bearer values, provider key prefixes, JWTs, and long opaque hex or base64 runs.
+_SECRET_PATTERNS = (
+    re.compile(r"(?i)\bbearer\s+\S+"),
+    re.compile(r"\b(?:xai|sk|ghp|gho|ghs|github_pat|xox[abprs]|tskey|AKIA)[-_A-Za-z0-9]{12,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    re.compile(r"\b[A-Fa-f0-9]{32,}\b"),
+    re.compile(r"(?=[A-Za-z0-9_+/=-]*\d)(?=[A-Za-z0-9_+/=-]*[A-Za-z])[A-Za-z0-9_+/=-]{32,}"),
+)
+SECRET_PLACEHOLDER = "[redacted]"
 
 
 class CatchupError(Exception):
@@ -99,6 +112,29 @@ def spoken_script(status: StatusUpdate | None) -> str:
     return script
 
 
+def scrub_secrets(text: str, known_secrets: tuple[str, ...] = ()) -> str:
+    """Replace configured secret values and token-shaped strings with a placeholder."""
+
+    for secret in sorted(
+        (value for value in known_secrets if len(value) >= 8), key=len, reverse=True
+    ):
+        text = text.replace(secret, SECRET_PLACEHOLDER)
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(SECRET_PLACEHOLDER, text)
+    return text
+
+
+def assert_no_secrets(text: str, known_secrets: tuple[str, ...]) -> None:
+    """Refuse to speak or send text that still holds a secret after scrubbing."""
+
+    if scrub_secrets(text, known_secrets) != text:
+        raise CatchupError("secret_in_text", "Catch-up text still contains a secret-shaped value")
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def _utc(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -106,8 +142,9 @@ def _utc(moment: datetime) -> str:
 class CatchupStore:
     """Status updates, asked questions, and generated audio, in one SQLite file."""
 
-    def __init__(self, path: str, audio_dir: str) -> None:
+    def __init__(self, path: str, audio_dir: str, *, known_secrets: tuple[str, ...] = ()) -> None:
         self.path = path
+        self.known_secrets = known_secrets
         self.audio_dir = Path(audio_dir)
         self._lock = threading.Lock()
         self._ready = False
@@ -132,7 +169,7 @@ class CatchupStore:
                     answered_at TEXT
                 );
                 CREATE TABLE IF NOT EXISTS catchup_audio (
-                    token TEXT PRIMARY KEY,
+                    token_sha256 TEXT PRIMARY KEY,
                     status_update_id INTEGER,
                     file_name TEXT NOT NULL,
                     created_at TEXT NOT NULL
@@ -149,14 +186,16 @@ class CatchupStore:
         source: str | None = None,
         now: datetime | None = None,
     ) -> StatusUpdate:
-        text = text.strip()
+        text = scrub_secrets(text.strip(), self.known_secrets)
         if not text:
             raise CatchupError("invalid_request", "text is required")
         if len(text) > MAX_STATUS_CHARS:
             raise CatchupError(
                 "invalid_request", f"text must be at most {MAX_STATUS_CHARS} characters"
             )
-        question = (question or "").strip()[:MAX_QUESTION_CHARS] or trailing_question(text)
+        question = scrub_secrets((question or "").strip(), self.known_secrets)[
+            :MAX_QUESTION_CHARS
+        ] or trailing_question(text)
         if question:
             question_id = (question_id or "").strip() or f"q_{secrets.token_hex(8)}"
         else:
@@ -241,40 +280,54 @@ class CatchupStore:
     def save_audio(
         self, audio: bytes, status: StatusUpdate | None, *, now: datetime | None = None
     ) -> str:
-        token = secrets.token_urlsafe(24)
-        file_name = f"{token}.mp3"
+        """Store one clip and return its link token. Only the token's sha256 is kept."""
+
+        moment = now or datetime.now(UTC)
+        self.sweep_expired(now=moment)
+        token = secrets.token_urlsafe(AUDIO_TOKEN_BYTES)
+        digest = token_digest(token)
+        file_name = f"{digest}.mp3"
         self.audio_dir.mkdir(parents=True, exist_ok=True)
         temp = self.audio_dir / f".{file_name}.tmp"
         temp.write_bytes(audio)
         temp.replace(self.audio_dir / file_name)
         with self._transaction() as connection:
             connection.execute(
-                "INSERT INTO catchup_audio (token, status_update_id, file_name, created_at) VALUES (?, ?, ?, ?)",
-                (
-                    token,
-                    None if status is None else status.id,
-                    file_name,
-                    _utc(now or datetime.now(UTC)),
-                ),
+                "INSERT INTO catchup_audio (token_sha256, status_update_id, file_name, created_at) VALUES (?, ?, ?, ?)",
+                (digest, None if status is None else status.id, file_name, _utc(moment)),
             )
         return token
 
     def audio_path(self, token: str, *, now: datetime | None = None) -> Path | None:
-        """Return the MP3 for a live token, or None for unknown or expired ones."""
+        """Return the MP3 for a live token. Every failure is the same None."""
 
-        if not _AUDIO_TOKEN_RE.match(token):
+        if not _AUDIO_TOKEN_RE.fullmatch(token):
             return None
         with self._transaction() as connection:
             row = connection.execute(
-                "SELECT * FROM catchup_audio WHERE token = ?", (token,)
+                "SELECT * FROM catchup_audio WHERE token_sha256 = ?", (token_digest(token),)
             ).fetchone()
         if row is None:
             return None
-        created = datetime.fromisoformat(row["created_at"])
-        if created < (now or datetime.now(UTC)) - AUDIO_LIFETIME:
+        if datetime.fromisoformat(row["created_at"]) < (now or datetime.now(UTC)) - AUDIO_LIFETIME:
             return None
         path = self.audio_dir / row["file_name"]
         return path if path.is_file() else None
+
+    def sweep_expired(self, *, now: datetime | None = None) -> int:
+        """Delete expired clips and their token rows. Returns how many rows went."""
+
+        cutoff = _utc((now or datetime.now(UTC)) - AUDIO_LIFETIME)
+        with self._transaction() as connection:
+            rows = connection.execute(
+                "SELECT token_sha256, file_name FROM catchup_audio WHERE created_at < ?", (cutoff,)
+            ).fetchall()
+            for row in rows:
+                (self.audio_dir / row["file_name"]).unlink(missing_ok=True)
+                connection.execute(
+                    "DELETE FROM catchup_audio WHERE token_sha256 = ?", (row["token_sha256"],)
+                )
+        return len(rows)
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:

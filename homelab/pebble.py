@@ -54,7 +54,7 @@ _DEVICE_DELIVERY_RE = re.compile(
     r"^ring_(?P<device>[0-9A-Fa-f]{12})-\d+-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 _AUTHORIZATION_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
-_CATCHUP_AUDIO_LINK_RE = re.compile(r"(/v1/catchup/audio/)[A-Za-z0-9_-]+")
+_CATCHUP_AUDIO_LINK_RE = re.compile(r"(/listen/)[A-Za-z0-9_-]+")
 _BEARER_PREFIX = "Bearer "
 _FORWARDED_SOURCE_FIELDS = frozenset(
     {
@@ -287,6 +287,12 @@ class SecretRedactingFilter(logging.Filter):
         rendered = self._redact(record.getMessage())
         record.msg = rendered
         record.args = ()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = self._redact(record.exc_text)
+        if record.stack_info:
+            record.stack_info = self._redact(record.stack_info)
         return True
 
     def _redact(self, text: str) -> str:
@@ -301,6 +307,9 @@ def install_secret_redaction(*secrets: str) -> None:
     for name in ("homelab-functions", "aiohttp.access", "aiohttp.server", "aiohttp.web"):
         logger = logging.getLogger(name)
         logger.addFilter(redactor)
+    # Handler filters also see records from every other logger, including tracebacks.
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(redactor)
 
 
 def bearer_token_matches(authorization: str, expected: str) -> bool:

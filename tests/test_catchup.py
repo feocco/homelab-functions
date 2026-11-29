@@ -1,4 +1,9 @@
+import io
+import json
 import logging
+import os
+import sqlite3
+import sys
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,13 +17,15 @@ from homelab.catchup import (
     CatchupError,
     CatchupStore,
     is_catchup_request,
+    scrub_secrets,
     spoken_script,
+    token_digest,
     trailing_question,
 )
 from homelab.pebble import SecretRedactingFilter
-from homelab.server import HomeAssistantClient, create_app
+from homelab.server import CATCHUP_KEY, HomeAssistantClient, create_app
 
-from test_pebble_relay import BROKER, RING, FakeForwarder, make_config, recorded_at
+from test_pebble_relay import BROKER, RING, XAI_KEY, FakeForwarder, make_config, recorded_at
 
 MP3 = b"ID3" + b"\x00" * 2048
 
@@ -106,6 +113,35 @@ class StoreTests(unittest.TestCase):
         self.store.mark_asked(self.store.post_status("All green."))
         self.assertIsNone(self.store.link_reply("e1"))
 
+    def test_sweeper_deletes_expired_files_and_token_rows(self):
+        old = self.store.save_audio(
+            MP3, None, now=datetime.now(UTC) - AUDIO_LIFETIME - timedelta(hours=1)
+        )
+        fresh = self.store.save_audio(MP3, None, now=datetime.now(UTC) - timedelta(days=1))
+        old_file = self.store.audio_dir / f"{token_digest(old)}.mp3"
+        self.assertTrue(old_file.is_file())
+        self.assertEqual(self.store.sweep_expired(), 1)
+        self.assertFalse(old_file.exists())
+        with sqlite3.connect(self.store.path) as connection:
+            digests = {
+                row[0] for row in connection.execute("SELECT token_sha256 FROM catchup_audio")
+            }
+        self.assertEqual(digests, {token_digest(fresh)})
+        self.assertIsNotNone(self.store.audio_path(fresh))
+
+    def test_scrub_removes_known_values_and_token_shapes_but_keeps_plain_text(self):
+        known = ("configured-secret-value-1234",)
+        dirty = (
+            "configured-secret-value-1234 Bearer abc123 xai-0123456789abcdefABCD "
+            "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2Q "
+            "0123456789abcdef0123456789abcdef Zx9Zx9Zx9Zx9Zx9Zx9Zx9Zx9Zx9Zx9Zx9Zx9"
+        )
+        self.assertNotRegex(
+            scrub_secrets(dirty, known), r"secret-value|abc123|xai-|eyJ|0123456789abcdef|Zx9"
+        )
+        plain = "PR 91 is green and the backup ran at 3:00 AM. Should I merge it?"
+        self.assertEqual(scrub_secrets(plain, known), plain)
+
     def test_audio_links_expire_and_reject_odd_tokens(self):
         token = self.store.save_audio(MP3, None)
         self.assertIsNotNone(self.store.audio_path(token))
@@ -120,7 +156,7 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         self.forwarder = FakeForwarder()
         self.speech = FakeSpeech()
         self.ha = FakeHomeAssistant()
-        app = create_app(
+        app = self.app = create_app(
             make_config(Path(self.tmp.name)),
             ha_client=cast(HomeAssistantClient, self.ha),
             pebble_forwarder=self.forwarder,
@@ -166,15 +202,15 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(notify_service, "notify.mobile_app_pixel")
         self.assertEqual(service_data["title"], "Bot catch-up")
         audio_url = service_data["data"]["clickAction"]
-        self.assertTrue(
-            audio_url.startswith("https://homelab-functions.home.feocco.com/v1/catchup/audio/")
-        )
+        self.assertTrue(audio_url.startswith("https://homelab-functions.home.feocco.com/listen/"))
 
-        audio = await self.client.get(
+        audio = await self.listen(
             audio_url.removeprefix("https://homelab-functions.home.feocco.com")
         )
         self.assertEqual(audio.status, 200)
         self.assertEqual(audio.headers["Content-Type"], "audio/mpeg")
+        self.assertEqual(audio.headers["Cache-Control"], "private, no-store")
+        self.assertEqual(audio.headers["Referrer-Policy"], "no-referrer")
         self.assertEqual(await audio.read(), MP3)
 
         replied = await self.ring("Yes, merge it.", event_id="ring_A-2")
@@ -222,20 +258,152 @@ class RingLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent.status, 200)
         self.assertEqual(self.ha.sent[0][1]["title"], "Test: bot catch-up")
 
-    async def test_unknown_audio_token_is_not_found(self):
-        response = await self.client.get("/v1/catchup/audio/" + "a" * 32)
-        self.assertEqual(response.status, 404)
+    async def listen(self, path, **headers):
+        return await self.client.get(path, headers={"X-Authentik-Username": "joe", **headers})
 
-    def test_audio_links_are_redacted_from_logs(self):
-        redactor = SecretRedactingFilter(())
-        record = logging.LogRecord(
-            "aiohttp.access",
-            logging.INFO,
-            "",
-            0,
-            '"GET /v1/catchup/audio/%s HTTP/1.1" 200',
-            ("a" * 32,),
-            None,
+    @property
+    def catchup(self):
+        return self.app[CATCHUP_KEY]
+
+    async def test_every_link_failure_is_the_same_404(self):
+        store = self.catchup.store
+        live = store.save_audio(MP3, None)
+        expired = store.save_audio(
+            MP3, None, now=datetime.now(UTC) - AUDIO_LIFETIME - timedelta(minutes=1)
         )
-        redactor.filter(record)
-        self.assertEqual(record.getMessage(), '"GET /v1/catchup/audio/[redacted] HTTP/1.1" 200')
+        missing_file = store.save_audio(MP3, None)
+        (store.audio_dir / f"{token_digest(missing_file)}.mp3").unlink()
+        failures = [
+            await self.listen("/listen/" + "a" * 32),
+            await self.listen("/listen/short"),
+            await self.listen("/listen/" + "a" * 33),
+            await self.listen("/listen/" + expired),
+            await self.listen("/listen/" + missing_file),
+            await self.client.get("/listen/" + live),  # no Authentik identity header
+        ]
+        shapes = {
+            (
+                response.status,
+                await response.text(),
+                response.headers["Content-Type"],
+                response.headers["Cache-Control"],
+                response.headers["Referrer-Policy"],
+            )
+            for response in failures
+        }
+        self.assertEqual(len(shapes), 1)
+        status, _, _, cache, referrer = shapes.pop()
+        self.assertEqual((status, cache, referrer), (404, "private, no-store", "no-referrer"))
+        self.assertEqual((await self.listen("/listen/" + live)).status, 200)
+
+    async def test_link_route_is_get_only_with_no_listing(self):
+        token = self.catchup.store.save_audio(MP3, None)
+        for method in ("POST", "PUT", "DELETE", "HEAD"):
+            response = await self.client.request(
+                method, "/listen/" + token, headers={"X-Authentik-Username": "joe"}
+            )
+            self.assertEqual(response.status, 405, method)
+        for path in ("/listen/", "/listen", "/v1/catchup/audio/" + token):
+            self.assertEqual((await self.listen(path)).status, 404, path)
+
+    async def test_tokens_are_192_bit_and_only_their_hash_is_stored(self):
+        store = self.catchup.store
+        tokens = {store.save_audio(MP3, None) for _ in range(20)}
+        self.assertEqual(len(tokens), 20)
+        self.assertEqual({len(token) for token in tokens}, {32})  # 24 random bytes, url-safe base64
+        database = Path(store.path).read_bytes()
+        for token in tokens:
+            self.assertNotIn(token.encode(), database)
+            self.assertIn(token_digest(token).encode(), database)
+            self.assertTrue((store.audio_dir / f"{token_digest(token)}.mp3").is_file())
+        self.assertFalse(
+            any(token in name for token in tokens for name in os.listdir(store.audio_dir))
+        )
+
+    async def test_ledger_and_api_responses_never_carry_the_link_token(self):
+        await self.post_status("All green.")
+        sent = await self.client.post(
+            "/v1/catchup/joe", json={}, headers={"Authorization": f"Bearer {BROKER}"}
+        )
+        token = self.ha.sent[0][1]["data"]["clickAction"].rsplit("/", 1)[1]
+        self.assertNotIn(token, await sent.text())
+        history = await self.client.get(
+            "/v1/notifications", headers={"Authorization": f"Bearer {BROKER}"}
+        )
+        body = await history.text()
+        self.assertIn("/listen/[redacted]", body)
+        self.assertNotIn(token, body)
+
+    async def test_failed_lookups_are_rate_limited_per_client(self):
+        token = self.catchup.store.save_audio(MP3, None)
+        for _ in range(10):
+            await self.listen("/listen/" + "b" * 32, **{"X-Forwarded-For": "192.0.2.7"})
+        limited = await self.listen("/listen/" + token, **{"X-Forwarded-For": "192.0.2.7"})
+        self.assertEqual(limited.status, 429)
+        other = await self.listen("/listen/" + token, **{"X-Forwarded-For": "192.0.2.8"})
+        self.assertEqual(other.status, 200)
+
+    async def test_status_text_is_scrubbed_of_secrets_before_it_is_stored_or_spoken(self):
+        status = await self.post_status(
+            f"Rotated the key {XAI_KEY} and {BROKER}. Token ghp_abcdefghijklmnop1234 is gone. Done?"
+        )
+        for secret in (XAI_KEY, BROKER, "ghp_abcdefghijklmnop1234"):
+            self.assertNotIn(secret, status["text"])
+        await self.client.post(
+            "/v1/catchup/joe", json={}, headers={"Authorization": f"Bearer {BROKER}"}
+        )
+        spoken = self.speech.scripts[-1] + json.dumps(self.ha.sent[-1][1])
+        for secret in (XAI_KEY, BROKER, "ghp_abcdefghijklmnop1234"):
+            self.assertNotIn(secret, spoken)
+
+    async def test_a_secret_that_reaches_the_store_is_never_spoken(self):
+        store = self.catchup.store
+        store.latest_status()  # creates the schema
+        with sqlite3.connect(store.path) as connection:
+            connection.execute(
+                "INSERT INTO status_updates (text, created_at) VALUES (?, ?)",
+                (f"leak {RING}", "2026-11-29T20:00:00Z"),
+            )
+        response = await self.client.post(
+            "/v1/catchup/joe", json={}, headers={"Authorization": f"Bearer {BROKER}"}
+        )
+        self.assertEqual(response.status, 502)
+        self.assertEqual((await response.json())["error"]["code"], "secret_in_text")
+        self.assertEqual((self.speech.scripts, self.ha.sent), ([], []))
+
+    def test_link_tokens_are_redacted_from_log_lines_and_tracebacks(self):
+        token = "Zz" * 16
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(SecretRedactingFilter(()))
+        handler.handle(
+            logging.LogRecord(
+                "aiohttp.access",
+                logging.INFO,
+                "",
+                0,
+                '"GET /listen/%s HTTP/1.1" 200',
+                (token,),
+                None,
+            )
+        )
+        try:
+            raise RuntimeError(f"failed serving /listen/{token}")
+        except RuntimeError:
+            exc_info = sys.exc_info()
+        handler.handle(
+            logging.LogRecord(
+                "aiohttp.server",
+                logging.ERROR,
+                "",
+                0,
+                "handler crashed for /listen/%s",
+                (token,),
+                exc_info,
+            )
+        )
+        output = stream.getvalue()
+        self.assertNotIn(token, output)
+        self.assertIn('"GET /listen/[redacted] HTTP/1.1" 200', output)
+        self.assertIn("handler crashed for /listen/[redacted]", output)
+        self.assertIn("RuntimeError: failed serving /listen/[redacted]", output)

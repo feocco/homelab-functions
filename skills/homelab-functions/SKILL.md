@@ -14,7 +14,7 @@ description: >-
 
 `homelab-functions` is a local broker for a fixed set of reusable actions. The action list is the `AccessVector` registry in `homelab/access.py`. Call an action with `HomelabFunctionsClient`, the HTTP API, or the homelab-functions MCP server. MCP tool names match the operation ids in that registry.
 
-`/health`, `/docs`, `/openapi.json`, `/v1/feedback/widget.js`, and `/v1/catchup/audio/{token}` are public. Every other `/v1` action requires `HOMELAB_FUNCTIONS_TOKEN`. The widget script does not contain that token.
+`/health`, `/docs`, `/openapi.json`, and `/v1/feedback/widget.js` are public. `/listen/{token}` is a browser route behind Authentik. Every other `/v1` action requires `HOMELAB_FUNCTIONS_TOKEN`. The widget script does not contain that token.
 
 Use the notification group, tag pattern, and action prefix your caller owns in the caller matrix in `docs/architecture.md` or on `GET /docs#callers`. For example, `@Rosie` uses group `rosie` and the `ROSIE_` prefix, and notifies Jess only after Joe confirms.
 
@@ -82,7 +82,7 @@ Use `post_status_update` to store bot's latest status for Joe, for the ring catc
 
 ## Send a catch-up
 
-Use `send_catchup` to speak the latest status with Grok and notify Joe. Tapping the notification plays the MP3 from `/v1/catchup/audio/{token}`, a random link that expires after 7 days. Pass `test: true` to title it as a test. Saying "catch me up" on the personal ring gesture does the same thing.
+Use `send_catchup` to speak the latest status with Grok and notify Joe. Tapping the notification opens `/listen/{token}`, which needs an Authentik sign-in (Caddy forward auth, homelab-owners only) and a random 192-bit link that expires after 7 days. The broker never returns that link, and the notification ledger stores it redacted. Pass `test: true` to title it as a test. Saying "catch me up" on the personal ring gesture does the same thing.
 
 ## Pebble ring relay
 

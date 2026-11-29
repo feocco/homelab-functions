@@ -241,10 +241,29 @@ PUBLIC_ENDPOINTS: tuple[PublicEndpoint, ...] = (
         "/v1/feedback/widget.js",
         "Dependency-free feedback button. The script contains no broker token.",
     ),
-    PublicEndpoint(
+)
+
+
+@dataclass(frozen=True)
+class IdpGatedEndpoint:
+    """A browser route that Caddy puts behind Authentik forward auth.
+
+    It lives outside `/v1`, because homelab-config bypasses forward auth for
+    `/v1/*` (bearer APIs). The handler also requires the identity header that
+    Caddy copies from Authentik, so a request that skipped Caddy is refused.
+    """
+
+    method: str
+    path: str
+    summary: str
+    identity_header: str = "X-Authentik-Username"
+
+
+IDP_GATED_ENDPOINTS: tuple[IdpGatedEndpoint, ...] = (
+    IdpGatedEndpoint(
         "GET",
-        "/v1/catchup/audio/{token}",
-        "One catch-up MP3 behind a random 32-character link that expires after 7 days, so a phone tap can play it.",
+        "/listen/{token}",
+        "One catch-up MP3. Needs an Authentik sign-in through Caddy and a random 192-bit link that expires after 7 days.",
     ),
 )
 

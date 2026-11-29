@@ -29,7 +29,7 @@ from homelab.server import Config, HomeAssistantError, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "parity-token-do-not-leak"
-PUBLIC_PATHS = ("/health", "/docs", "/openapi.json", "/v1/feedback/widget.js", "/v1/catchup/audio/{token}")
+PUBLIC_PATHS = ("/health", "/docs", "/openapi.json", "/v1/feedback/widget.js")
 TIMESTAMP = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$"
 
 STRING = {"type": "string"}
