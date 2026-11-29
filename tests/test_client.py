@@ -31,9 +31,11 @@ class FakeResponse:
 
 class ClientTests(unittest.TestCase):
     def test_requires_token(self):
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(HomelabFunctionsError, "HOMELAB_FUNCTIONS_TOKEN"):
-                notify_joe("Title", "Body")
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            self.assertRaisesRegex(HomelabFunctionsError, "HOMELAB_FUNCTIONS_TOKEN"),
+        ):
+            notify_joe("Title", "Body")
 
     @patch("homelab.client.urlopen")
     def test_posts_notify_request(self, urlopen):

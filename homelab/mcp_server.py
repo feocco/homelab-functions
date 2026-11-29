@@ -13,7 +13,6 @@ from typing import Any
 from .access import ACCESS_VECTOR
 from .client import HomelabFunctionsClient, HomelabFunctionsError
 
-
 SUPPORTED_PROTOCOL_VERSIONS = (
     "2024-11-05",
     "2025-03-26",

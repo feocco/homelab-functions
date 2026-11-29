@@ -29,7 +29,9 @@ class NotificationActionRouterTests(unittest.TestCase):
 
         self.assertFalse(router.handle_event({"event_type": "state_changed"}))
         self.assertFalse(router.handle_event({"event_type": "mobile_app_notification_action"}))
-        self.assertFalse(router.handle_event({"event_type": "mobile_app_notification_action", "data": {}}))
+        self.assertFalse(
+            router.handle_event({"event_type": "mobile_app_notification_action", "data": {}})
+        )
         self.assertFalse(
             router.handle_event(
                 {

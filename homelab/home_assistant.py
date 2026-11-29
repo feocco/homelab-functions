@@ -11,12 +11,12 @@ import asyncio
 import itertools
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Self, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from aiohttp import ClientSession, ClientTimeout, ClientWebSocketResponse, WSMsgType
-
 
 EventHandler = Callable[[dict[str, Any]], Awaitable[None]]
 LOGGER = logging.getLogger(__name__)
@@ -24,8 +24,6 @@ LOGGER = logging.getLogger(__name__)
 
 class HomeAssistantError(RuntimeError):
     """Raised when Home Assistant configuration, auth, or WebSocket calls fail."""
-
-    pass
 
 
 @dataclass(frozen=True)
@@ -37,7 +35,7 @@ class HomeAssistantConfig:
     request_timeout_seconds: float = 30
 
     @classmethod
-    def from_env(cls) -> "HomeAssistantConfig":
+    def from_env(cls) -> HomeAssistantConfig:
         """Build config from `HA_URL`, `HA_LONG_LIVED_TOKEN`, and optional timeout."""
 
         ha_url = os.environ.get("HA_URL")
@@ -51,7 +49,9 @@ class HomeAssistantConfig:
             if not value
         ]
         if missing:
-            raise HomeAssistantError(f"Missing required environment variables: {', '.join(missing)}")
+            raise HomeAssistantError(
+                f"Missing required environment variables: {', '.join(missing)}"
+            )
         return cls(
             ha_url=ha_url or "",
             ha_long_lived_token=token or "",
@@ -89,12 +89,12 @@ class HomeAssistantWebSocketClient:
         self._event_tasks: set[asyncio.Task[None]] = set()
 
     @classmethod
-    def from_env(cls) -> "HomeAssistantWebSocketClient":
+    def from_env(cls) -> HomeAssistantWebSocketClient:
         """Create a client from standard Home Assistant environment variables."""
 
         return cls(HomeAssistantConfig.from_env())
 
-    async def __aenter__(self) -> "HomeAssistantWebSocketClient":
+    async def __aenter__(self) -> Self:
         await self.connect()
         return self
 
@@ -112,15 +112,21 @@ class HomeAssistantWebSocketClient:
 
             auth_required = await self._ws.receive_json()
             if auth_required.get("type") != "auth_required":
-                raise HomeAssistantError(f"Unexpected Home Assistant auth handshake: {auth_required}")
+                raise HomeAssistantError(
+                    f"Unexpected Home Assistant auth handshake: {auth_required}"
+                )
 
-            await self._ws.send_json({"type": "auth", "access_token": self.config.ha_long_lived_token})
+            await self._ws.send_json(
+                {"type": "auth", "access_token": self.config.ha_long_lived_token}
+            )
             auth_response = await self._ws.receive_json()
             if auth_response.get("type") != "auth_ok":
                 message = auth_response.get("message") or auth_response.get("type") or "auth failed"
                 raise HomeAssistantError(f"Home Assistant auth failed: {message}")
 
-            self._reader_task = asyncio.create_task(self._reader(), name="homelab-ha-websocket-reader")
+            self._reader_task = asyncio.create_task(
+                self._reader(), name="homelab-ha-websocket-reader"
+            )
         except BaseException:
             await self.close()
             raise
@@ -227,7 +233,10 @@ class HomeAssistantWebSocketClient:
 
     def _finish_pending(self, payload: dict[str, Any]) -> None:
         message_id = payload.get("id")
-        future = self._pending.pop(message_id, None)
+        if message_id is None:
+            return
+        # The socket payload is untyped JSON. The pending map is keyed by int.
+        future = self._pending.pop(cast(int, message_id), None)
         if not future:
             return
         if payload.get("success", False):

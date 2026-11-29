@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
-
 from homelab.pebble import (
     DEFAULT_GROK_PEBBLE_WEBHOOK_URL,
     EVENT_FRESHNESS_WINDOW,
@@ -26,7 +25,6 @@ from homelab.pebble import (
 )
 from homelab.server import Config, create_app
 
-
 RING = "pebble-ring-token-do-not-log"
 WEBHOOK_KEY = "grok-pebble-webhook-key-do-not-log"
 WORK_WEBHOOK_URL = "https://work.example/grok-pebble-webhook"
@@ -37,7 +35,7 @@ AUDIO = b"AUDIO-SENTINEL-9f3c-not-audio"
 
 
 def recorded_at(*, offset: timedelta = timedelta()) -> str:
-    moment = datetime.now(timezone.utc) + offset
+    moment = datetime.now(UTC) + offset
     return str(int(moment.timestamp() * 1000))
 
 
@@ -92,25 +90,25 @@ class FakeTranscriber:
 
 
 def make_config(tmp: Path, **overrides) -> Config:
-    values = dict(
-        ha_url="https://example.ui.nabu.casa",
-        ha_long_lived_token="ha-long-lived-token",
-        ha_notify_joe_service="notify.mobile_app_pixel",
-        ha_notify_jess_service="notify.mobile_app_jess",
-        homelab_functions_token=BROKER,
-        notification_ledger_path=str(tmp / "notifications.sqlite3"),
-        notification_action_recorder_enabled=False,
-        homelab_catalog_path=str(tmp / "catalog.json"),
-        homelab_smoke_signal_targets_path=str(tmp / "targets.json"),
-        pebble_ring_token=RING,
-        grok_pebble_webhook_key=WEBHOOK_KEY,
-        grok_pebble_work_webhook_url=WORK_WEBHOOK_URL,
-        grok_pebble_work_webhook_key=WORK_WEBHOOK_KEY,
-        xai_api_key=XAI_KEY,
-        pebble_ledger_path=str(tmp / "pebble.sqlite3"),
-        pebble_audio_dir=str(tmp / "audio"),
-        pebble_audio_ttl_seconds=86400,
-    )
+    values = {
+        "ha_url": "https://example.ui.nabu.casa",
+        "ha_long_lived_token": "ha-long-lived-token",
+        "ha_notify_joe_service": "notify.mobile_app_pixel",
+        "ha_notify_jess_service": "notify.mobile_app_jess",
+        "homelab_functions_token": BROKER,
+        "notification_ledger_path": str(tmp / "notifications.sqlite3"),
+        "notification_action_recorder_enabled": False,
+        "homelab_catalog_path": str(tmp / "catalog.json"),
+        "homelab_smoke_signal_targets_path": str(tmp / "targets.json"),
+        "pebble_ring_token": RING,
+        "grok_pebble_webhook_key": WEBHOOK_KEY,
+        "grok_pebble_work_webhook_url": WORK_WEBHOOK_URL,
+        "grok_pebble_work_webhook_key": WORK_WEBHOOK_KEY,
+        "xai_api_key": XAI_KEY,
+        "pebble_ledger_path": str(tmp / "pebble.sqlite3"),
+        "pebble_audio_dir": str(tmp / "audio"),
+        "pebble_audio_ttl_seconds": 86400,
+    }
     values.update(overrides)
     for name in ("catalog.json", "targets.json"):
         path = tmp / name
@@ -176,9 +174,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.tmp.name)
         self.forwarder = FakeForwarder()
         self.transcriber = FakeTranscriber()
-        self.client = TestClient(
-            TestServer(app_for(self.root, self.forwarder, self.transcriber))
-        )
+        self.client = TestClient(TestServer(app_for(self.root, self.forwarder, self.transcriber)))
         await self.client.start_server()
 
     async def asyncTearDown(self):
@@ -297,7 +293,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.status, 200)
         second = await self.post_json(self.json_body())
         self.assertEqual(second.status, 200)
-        self.assertEqual(await second.json(), {"status": "duplicate", "event_id": "json-1", "duplicate": True})
+        self.assertEqual(
+            await second.json(), {"status": "duplicate", "event_id": "json-1", "duplicate": True}
+        )
         await self.client.close()
         restarted = TestClient(TestServer(app_for(self.root, self.forwarder, self.transcriber)))
         await restarted.start_server()
@@ -307,7 +305,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 json=self.json_body(),
                 headers={"Authorization": f"Bearer {RING}"},
             )
-            self.assertEqual(await third.json(), {"status": "duplicate", "event_id": "json-1", "duplicate": True})
+            self.assertEqual(
+                await third.json(), {"status": "duplicate", "event_id": "json-1", "duplicate": True}
+            )
         finally:
             await restarted.close()
         self.assertEqual(len(self.forwarder.calls), 1)
@@ -388,7 +388,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored[0].read_bytes(), AUDIO)
 
     async def test_same_multipart_without_a_delivery_id_dedupes(self):
-        fields = dict(transcription="same words", recordedAt=RECORDED_AT, client="ring")
+        fields = {"transcription": "same words", "recordedAt": RECORDED_AT, "client": "ring"}
         headers = {"X-Index-Trigger": "single-click-hold"}
         first = await self.post_multipart(**fields, headers=headers)
         second = await self.post_multipart(**fields, headers=headers)
@@ -438,7 +438,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_startup_cleanup_removes_expired_audio_before_a_request(self):
         ledger = PebbleLedger(str(self.root / "pebble.sqlite3"), str(self.root / "audio"))
-        past = datetime.now(timezone.utc) - timedelta(hours=48)
+        past = datetime.now(UTC) - timedelta(hours=48)
         path = ledger.store_audio("old-event", AUDIO, ttl_seconds=0, now=past)
         self.assertTrue(path.exists())
         create_app(make_config(self.root))
@@ -448,9 +448,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         ledger = PebbleLedger(str(self.root / "pebble.sqlite3"), str(self.root / "audio"))
         self.assertEqual(ledger.claim("interrupted-event"), "new")
-        self.client = TestClient(
-            TestServer(app_for(self.root, self.forwarder, self.transcriber))
-        )
+        self.client = TestClient(TestServer(app_for(self.root, self.forwarder, self.transcriber)))
         await self.client.start_server()
 
         response = await self.post_json(self.json_body(event_id="interrupted-event"))
@@ -486,7 +484,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stale_error["detail"], "recordedAt")
         self.assertIn("freshness window", stale_error["message"])
 
-        future = datetime.now(timezone.utc) + outside
+        future = datetime.now(UTC) + outside
         future_response = await self.post_json(
             {
                 "event_id": "future-event",
@@ -530,10 +528,14 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         audio_json = await self.post_json({"audio": "aGVsbG8=", "transcription": "nope"})
         self.assertEqual(audio_json.status, 400)
         self.assertEqual((await audio_json.json())["error"]["detail"], "audio")
-        missing_text = await self.post_json({"event_type": "single-click-hold", "recordedAt": RECORDED_AT})
+        missing_text = await self.post_json(
+            {"event_type": "single-click-hold", "recordedAt": RECORDED_AT}
+        )
         self.assertEqual(missing_text.status, 400)
         self.assertEqual((await missing_text.json())["error"]["detail"], "transcription")
-        missing_time = await self.post_json({"event_type": "single-click-hold", "transcription": "hi"})
+        missing_time = await self.post_json(
+            {"event_type": "single-click-hold", "transcription": "hi"}
+        )
         self.assertEqual(missing_time.status, 400)
         overflowing_time = await self.post_json(
             {
@@ -651,9 +653,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await no_hook.close()
 
-        no_xai = TestClient(
-            TestServer(app_for(self.root, self.forwarder, None, xai_api_key=""))
-        )
+        no_xai = TestClient(TestServer(app_for(self.root, self.forwarder, None, xai_api_key="")))
         await no_xai.start_server()
         try:
             response = await no_xai.post(
@@ -666,7 +666,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 },
             )
             self.assertEqual(response.status, 503)
-            self.assertEqual((await response.json())["error"]["code"], "transcription_not_configured")
+            self.assertEqual(
+                (await response.json())["error"]["code"], "transcription_not_configured"
+            )
         finally:
             await no_xai.close()
         self.assertEqual(self.forwarder.calls, [])
@@ -679,7 +681,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         logger.setLevel(logging.INFO)
         logger.addHandler(handler)
         try:
-            logger.info("probe %s %s %s %s %s", RING, WEBHOOK_KEY, WORK_WEBHOOK_KEY, XAI_KEY, BROKER)
+            logger.info(
+                "probe %s %s %s %s %s", RING, WEBHOOK_KEY, WORK_WEBHOOK_KEY, XAI_KEY, BROKER
+            )
             logger.info("Authorization: Bearer %s", RING)
             response = await self.post_multipart(
                 transcription="secret-free transcript",
@@ -781,7 +785,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             url=str(server.make_url("/stt")),
         )
         try:
-            result = await transcriber.transcribe(AUDIO, filename="clip.m4a", content_type="audio/mp4")
+            result = await transcriber.transcribe(
+                AUDIO, filename="clip.m4a", content_type="audio/mp4"
+            )
         finally:
             await server.close()
         self.assertEqual(result.text, "from xai")
@@ -842,7 +848,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             [call["payload"]["event_type"] for call in self.forwarder.calls],
             ["double-click-hold", "double-click-hold"],
         )
-        self.assertNotIn(DEFAULT_GROK_PEBBLE_WEBHOOK_URL, [call["url"] for call in self.forwarder.calls])
+        self.assertNotIn(
+            DEFAULT_GROK_PEBBLE_WEBHOOK_URL, [call["url"] for call in self.forwarder.calls]
+        )
         dumped = json.dumps([call["payload"] for call in self.forwarder.calls])
         self.assertNotIn(RING, dumped)
         self.assertNotIn(WEBHOOK_KEY, dumped)
@@ -901,7 +909,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn(WORK_WEBHOOK_KEY, json.dumps(body))
                 self.assertNotIn(DEFAULT_GROK_PEBBLE_WEBHOOK_URL, json.dumps(body))
         self.assertEqual(self.forwarder.calls, [])
-        retry = await self.post_json(self.json_body(event_id="unknown-test-event", event_type="test-event"))
+        retry = await self.post_json(
+            self.json_body(event_id="unknown-test-event", event_type="test-event")
+        )
         self.assertEqual(retry.status, 400)
         self.assertEqual((await retry.json())["error"]["code"], "unknown_press_count")
         recovered = await self.post_json(
@@ -988,7 +998,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.forwarder.calls), 1)
                 self.assertEqual(self.forwarder.calls[0]["url"], DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
                 self.assertEqual(self.forwarder.calls[0]["key"], WEBHOOK_KEY)
-                self.assertEqual(self.forwarder.calls[0]["payload"]["event_id"], f"still-personal-{index}")
+                self.assertEqual(
+                    self.forwarder.calls[0]["payload"]["event_id"], f"still-personal-{index}"
+                )
 
     async def test_real_work_forwarder_posts_the_work_bearer_only(self):
         captured = {"personal": 0, "work": None}
@@ -1070,7 +1082,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         merged = {"Authorization": f"Bearer {RING}"}
         if headers:
             merged.update(headers)
-        return await self.client.post("/v1/pebble", data=self.multipart(audio=audio, **fields), headers=merged)
+        return await self.client.post(
+            "/v1/pebble", data=self.multipart(audio=audio, **fields), headers=merged
+        )
 
 
 if __name__ == "__main__":
