@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import pathlib
 import re
 from functools import wraps
 from dataclasses import dataclass
@@ -1337,6 +1338,8 @@ def main() -> None:
     load_dotenv()
     config = Config.from_env()
     logging.basicConfig(level=getattr(logging, config.log_level.upper(), logging.INFO))
+    # The nightly backup lists the Pebble archive root as a store, so it must exist before the first clip.
+    pathlib.Path(config.pebble_audio_dir).mkdir(parents=True, exist_ok=True)
     web.run_app(create_app(config), host=config.service_host, port=config.service_port)
 
 
