@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import Any, Callable
 
+from .feedback import notification_id_from_action
 from .home_assistant import HomeAssistantConfig, HomeAssistantWebSocketClient
 from .notification_ledger import NotificationLedger
 
@@ -30,6 +31,9 @@ def record_notification_action_event(
         return None
 
     action_event: dict[str, Any] = {"action": action.strip(), "event": data}
+    parsed_id = notification_id_from_action(action_event["action"])
+    if parsed_id is not None:
+        action_event["notification_id"] = parsed_id
     for field in ("tag", "group", "reply_text"):
         value = data.get(field)
         if isinstance(value, str) and value.strip():
@@ -48,11 +52,13 @@ class NotificationActionRecorder:
         *,
         client_factory: Callable[[HomeAssistantConfig], HomeAssistantWebSocketClient] = HomeAssistantWebSocketClient,
         reconnect_delay_seconds: float = 10,
+        on_recorded: Callable[[dict[str, Any], dict[str, Any]], Any] | None = None,
     ) -> None:
         self.ledger = ledger
         self.config = config
         self.client_factory = client_factory
         self.reconnect_delay_seconds = reconnect_delay_seconds
+        self.on_recorded = on_recorded
         self.connected = False
         self.last_error = ""
         self.last_action_id: int | None = None
@@ -82,3 +88,5 @@ class NotificationActionRecorder:
         result = record_notification_action_event(self.ledger, event)
         if result is not None:
             self.last_action_id = result["action_id"]
+            if self.on_recorded is not None:
+                await self.on_recorded(event, result)

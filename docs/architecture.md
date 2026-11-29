@@ -82,6 +82,13 @@ shared:
    action-specific behavior.
 5. Callers read replies with `list_notifications`, or handle the event in
    their own listener and store it with `record_notification_action`.
+6. Unless `feedback` is false, the broker adds one Reply text input. The
+   action is `NOTIFICATION_FEEDBACK::<notification id>`. Companion
+   notifications have three action slots, so a caller can pass two other
+   buttons while feedback is on.
+7. A reply with text becomes a `kind=notification` feedback row linked to
+   that notification id. `list_notifications` returns the feedback, its
+   webhook delivery, and later triage actions with the notification.
 
 ## Workflow report flow
 
@@ -101,6 +108,72 @@ issues, or webhooks. A future investigator service can read reports with
 `list_workflow_reports` or `get_workflow_report` and own repository selection,
 sessions, logs, and pull requests.
 
+## Feedback
+
+Feedback is shared across notification replies, tailnet pages, and voice
+clients. It is not an LLM feature. The broker stores the received event,
+webhook delivery, and triage actions in additive tables in the notification
+SQLite file. Existing notification columns are unchanged. That additive
+schema is normal tier.
+
+`POST /v1/feedback` takes `kind` (`notification`, `ui`, or `voice`), `service`,
+free text, and optional surface, page, route, item id, app version, app
+commit, user agent, and `attachment_ref`. `attachment_ref` is a reference.
+Raw uploads are rejected. `notification` kind requires `notification_id` and
+copies that notification's title, body, and tags into the webhook.
+
+Delivery posts to the process environment variables
+`GROK_FEEDBACK_WEBHOOK_URL` and `GROK_FEEDBACK_WEBHOOK_KEY`. Those are not the
+GitHub Actions secret names. homelab-config stores
+`HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_URL` and
+`HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_KEY`. `render-service-env` strips
+the `HOMELAB_FUNCTIONS__` prefix before the container starts, matching
+`GROK_PEBBLE_WORK_WEBHOOK_URL` and `GROK_PEBBLE_WORK_WEBHOOK_KEY`. If either
+process variable is unset, delivery status is `not_configured` and nothing is
+posted. A configured webhook is retried up to three times with waits of 0.25s
+and 0.5s. The key is not logged. The same idempotency key and text returns
+the original row. The same key with different text is `409`.
+
+`POST /v1/feedback/{id}/actions` records `triaged`, `pr_opened`, `deployed`,
+or `declined`. `pr_opened` and `deployed` require an `http` or `https` link.
+Repeating the same action and link returns the original row.
+
+For a notification reply the webhook type is `homelab.notification_feedback.v1`.
+UI and voice use `homelab.feedback.v1`. Both include `kind`, ids, title, body,
+service, tags, text, timestamp, source, and `attachment_ref`.
+
+### Widget and Reader
+
+`GET /v1/feedback/widget.js` is public and contains no broker token.
+`homelab-functions` is `route_auth: api_token`. Reader at
+`reader.home.feocco.com` is `route_auth: authentik_oidc` and already has the
+broker token on the server. The widget therefore posts to the page origin
+(`/v1/feedback`) with credentials and never adds an `Authorization` header.
+A cross-origin browser call to this broker, including one with an
+`Origin: https://reader.home.feocco.com` header, still gets `401` until
+something that holds the token forwards it.
+
+Reader follow-up, not this service: after the existing Authentik session
+check, proxy `POST /v1/feedback` to homelab-functions and set
+`Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN` on that upstream request.
+Until that proxy exists, the widget shows that the page cannot submit.
+The one-tag embed is:
+
+```html
+<script
+  src="https://homelab-functions.home.feocco.com/v1/feedback/widget.js"
+  data-service="reader"
+  data-surface="article"
+  defer
+></script>
+```
+
+The button stays collapsed in a corner. It reads `data-item-id`,
+`data-service`, `data-surface`, `data-app-version`, and `data-app-commit`
+from the script tag or from `<html>`, and it sends the current page URL and
+route with `kind=ui`. It only arms itself on `*.home.feocco.com`, `*.ts.net`,
+or localhost.
+
 ## Catalog flow
 
 `homelab-config` generates the service catalog and the Smoke Signal target
@@ -111,8 +184,10 @@ cloning `homelab-config`.
 
 ## Security model
 
-- Every `/v1` action requires `Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN`,
+- Every protected `/v1` action requires `Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN`,
   compared in constant time. Missing or wrong tokens get `401`.
+  `GET /v1/feedback/widget.js` is the public exception. It is a script with no
+  token in it. `POST /v1/feedback` still requires the bearer token.
 - The token lives in the server and caller environments. The client, MCP
   server, plugin manifest, and docs page never embed it. MCP error output
   redacts it.

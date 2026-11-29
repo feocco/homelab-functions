@@ -86,6 +86,21 @@ other route.
   multipart audio and authenticates with `PEBBLE_RING_TOKEN`. Do not give
   it a `HomelabFunctionsClient` method or an MCP tool. OpenAPI, `GET
   /docs`, and `tests/test_access_vector_parity.py` still have to name it.
+- Feedback is a shared ledger, not a notification-only route and not an LLM
+  feature. `POST /v1/feedback` accepts `kind` `notification`, `ui`, or `voice`.
+  Notification replies use `kind=notification` and the notification id.
+  Additive `feedback`, `feedback_deliveries`, and `feedback_actions` tables in
+  the existing SQLite file are normal tier. Changing or dropping the existing
+  notification columns would be major.
+- The process reads `GROK_FEEDBACK_WEBHOOK_URL` and `GROK_FEEDBACK_WEBHOOK_KEY`.
+  homelab-config GitHub Actions secrets stay
+  `HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_URL` and
+  `HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_KEY`. `render-service-env` strips
+  the `HOMELAB_FUNCTIONS__` prefix. Do not read the prefixed secret names here.
+- `GET /v1/feedback/widget.js` is public and must not contain a broker token.
+  The widget posts to the embedding page's origin. Reader
+  (`reader.home.feocco.com`, Authentik OIDC) must proxy that POST and add the
+  existing bearer on the server. This service stays `route_auth: api_token`.
 - Press count stays inside that relay. `single-click-hold` keeps
   `GROK_PEBBLE_WEBHOOK_URL` and `GROK_PEBBLE_WEBHOOK_KEY`. `double-click-hold`
   uses `GROK_PEBBLE_WORK_WEBHOOK_URL` and `GROK_PEBBLE_WORK_WEBHOOK_KEY`, which
