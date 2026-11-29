@@ -21,6 +21,7 @@ from homelab.pebble import (
     PebbleRequestError,
     XaiSpeechTranscriber,
     bearer_token_matches,
+    event_log_id,
     timestamp_from_recorded_at,
 )
 from homelab.server import Config, create_app
@@ -685,7 +686,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(AUDIO.decode(), text)
         self.assertNotIn("secret-free transcript", text)
 
-    async def test_event_ids_are_escaped_before_logging(self):
+    async def test_logs_name_events_by_hash_not_raw_id(self):
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)
         logger = logging.getLogger("homelab-functions")
@@ -702,8 +703,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             logger.removeHandler(handler)
             logger.setLevel(previous)
         text = stream.getvalue()
-        self.assertEqual(text.count(r'event_id="line-one\nforged-entry"'), 2)
-        self.assertNotIn("event_id=line-one\nforged-entry", text)
+        self.assertEqual(text.count(f"event={event_log_id(event_id)}"), 2)
+        self.assertNotIn("line-one", text)
+        self.assertNotIn("forged-entry", text)
 
     async def test_real_forwarder_posts_json_with_bearer_and_no_audio(self):
         captured = {}

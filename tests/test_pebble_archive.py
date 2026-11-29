@@ -4,12 +4,13 @@ import io
 import json
 import logging
 import unittest
+import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
-from homelab.pebble import RingToken, ring_tokens_from_env
+from homelab.pebble import RingToken, ring_id_for_event, ring_tokens_from_env
 from homelab.pebble_archive import PebbleAudioArchive, main, probe_m4a
 from homelab.server import create_app
 
@@ -25,6 +26,14 @@ from test_pebble_relay import (
 
 SECOND_RING = "pebble-second-ring-token-do-not-log"
 SECOND_RING_ID = "ring-2"
+DEVICE_A = "0A1B2C3D4E5F"
+DEVICE_B = "F0E1D2C3B4A5"
+
+
+def device_delivery(device: str, index: int) -> str:
+    return f"ring_{device}-{index}-{uuid.UUID(int=index)}"
+
+
 CLIP = (Path(__file__).parent / "fixtures" / "synthetic-tone-16k-mono.m4a").read_bytes()
 CLIP_SHA = hashlib.sha256(CLIP).hexdigest()
 
@@ -54,6 +63,23 @@ class RingTokenConfigTests(unittest.TestCase):
             config = make_config(Path(tmp), pebble_ring_tokens="ring-1=duplicate-id-token")
             with self.assertRaises(ValueError):
                 create_app(config)
+
+
+class RingIdFromDeliveryTests(unittest.TestCase):
+    def test_device_prefix_wins_and_other_shapes_fall_back(self):
+        cases = {
+            device_delivery(DEVICE_A, 3352): ("0a1b2c3d4e5f", "delivery-id"),
+            device_delivery(DEVICE_A.lower(), 1): ("0a1b2c3d4e5f", "delivery-id"),
+            "text-42": ("ring-1", "token"),
+            "a" * 64: ("ring-1", "token"),
+            f"ring_{DEVICE_A}": ("ring-1", "token"),
+            f"ring_{DEVICE_A}0-1-{uuid.UUID(int=1)}": ("ring-1", "token"),
+            f"ring_{DEVICE_A}-x-{uuid.UUID(int=1)}": ("ring-1", "token"),
+            f"ring_../../etc-1-{uuid.UUID(int=1)}": ("ring-1", "token"),
+        }
+        for event_id, expected in cases.items():
+            with self.subTest(event_id=event_id[:24]):
+                self.assertEqual(ring_id_for_event(event_id, "ring-1"), expected)
 
 
 class PebbleArchiveRelayTests(unittest.IsolatedAsyncioTestCase):
@@ -105,7 +131,40 @@ class PebbleArchiveRelayTests(unittest.IsolatedAsyncioTestCase):
     def sidecar(self, clip: Path) -> dict:
         return json.loads(clip.with_suffix(".json").read_text())
 
-    async def test_each_ring_gets_its_own_archive_and_identical_gesture_routing(self):
+    async def test_device_id_in_the_delivery_id_separates_rings_on_one_token(self):
+        for device in (DEVICE_A, DEVICE_B):
+            for index, trigger in enumerate(("single-click-hold", "double-click-hold")):
+                response = await self.post(
+                    trigger=trigger,
+                    delivery=device_delivery(device, index),
+                    transcription="synthetic words",
+                )
+                self.assertEqual(response.status, 200, await response.text())
+        personal = make_config(self.root).grok_pebble_webhook_url
+        self.assertEqual(
+            [(call["url"], call["payload"]["ring_id"]) for call in self.forwarder.calls],
+            [
+                (personal, DEVICE_A.lower()),
+                (WORK_WEBHOOK_URL, DEVICE_A.lower()),
+                (personal, DEVICE_B.lower()),
+                (WORK_WEBHOOK_URL, DEVICE_B.lower()),
+            ],
+        )
+        sidecars = [self.sidecar(clip) for clip in self.clips()]
+        self.assertEqual(
+            sorted((s["ring_id"], s["gesture"], s["ring_id_source"]) for s in sidecars),
+            sorted(
+                (device.lower(), gesture, "delivery-id")
+                for device in (DEVICE_A, DEVICE_B)
+                for gesture in ("single-click-hold", "double-click-hold")
+            ),
+        )
+        for clip in self.clips():
+            self.assertEqual(
+                clip.relative_to(self.audio_root).parts[0], self.sidecar(clip)["ring_id"]
+            )
+
+    async def test_token_ring_is_the_fallback_without_a_device_id(self):
         for token, ring_id in ((RING, "ring-1"), (SECOND_RING, SECOND_RING_ID)):
             for trigger in ("single-click-hold", "double-click-hold"):
                 response = await self.post(
@@ -141,16 +200,17 @@ class PebbleArchiveRelayTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_payload_fields_cannot_override_the_token_ring(self):
+    async def test_ring_id_and_device_id_form_fields_are_ignored(self):
         response = await self.post(
             token=SECOND_RING,
             transcription="synthetic words",
             ring_id="ring-1",
-            device_id="ring-1",
+            device_id=DEVICE_A,
         )
         self.assertEqual(response.status, 200)
         (clip,) = self.clips()
         self.assertEqual(self.sidecar(clip)["ring_id"], SECOND_RING_ID)
+        self.assertEqual(self.sidecar(clip)["ring_id_source"], "token")
         self.assertEqual(self.forwarder.calls[0]["payload"]["ring_id"], SECOND_RING_ID)
 
     async def test_unknown_token_archives_nothing(self):
@@ -295,13 +355,23 @@ class PebbleArchiveRelayTests(unittest.IsolatedAsyncioTestCase):
         try:
             await self.post(token=SECOND_RING, transcription="synthetic private words")
             await self.post(token=SECOND_RING, transcription="synthetic private words")
+            await self.post(
+                delivery=device_delivery(DEVICE_A, 7), transcription="synthetic private words"
+            )
             await self.post(token="wrong-token-for-log-test")
         finally:
             logger.removeHandler(handler)
             logger.setLevel(previous)
         text = stream.getvalue()
         self.assertIn("pebble relay", text)
-        for needle in (SECOND_RING_ID, "synthetic private words", SECOND_RING, CLIP_SHA):
+        for needle in (
+            SECOND_RING_ID,
+            DEVICE_A,
+            DEVICE_A.lower(),
+            "synthetic private words",
+            SECOND_RING,
+            CLIP_SHA,
+        ):
             self.assertNotIn(needle, text)
 
 

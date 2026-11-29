@@ -74,8 +74,9 @@ clients, and bots send `Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN` for
 every protected AccessVector route. Each Pebble ring sends its own token,
 `Authorization: Bearer $PEBBLE_RING_TOKEN` or an entry of
 `PEBBLE_RING_TOKENS`, to `POST /v1/pebble` only. Ring tokens are not
-`HOMELAB_FUNCTIONS_TOKEN` and do not authorize any other route. The token
-decides the ring id; payload fields never do.
+`HOMELAB_FUNCTIONS_TOKEN` and do not authorize any other route. The ring id
+comes from the device id in the delivery id, else from the token; other
+payload fields never set it. Logs use `event_log_id`, never raw event ids.
 
 ## Access parity
 

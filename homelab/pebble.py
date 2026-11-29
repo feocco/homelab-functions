@@ -2,9 +2,10 @@
 
 The phone posts multipart audio or JSON. This module turns that into a JSON
 event, archives the audio permanently on the private data volume (see
-``homelab.pebble_archive``), and forwards only the JSON. Each ring has its own
-bearer token, which is how the relay knows which ring spoke: the Index webhook
-payload carries no device id. single-click-hold goes to the personal Grok
+``homelab.pebble_archive``), and forwards only the JSON. The ring id comes from the
+device id the phone app puts in each recording's delivery id
+(``ring_<12 hex>-<collection index>-<uuid>``). Deliveries without one fall back
+to the ring that the bearer token belongs to. single-click-hold goes to the personal Grok
 webhook. double-click-hold goes to the work Grok webhook, on every ring. It
 never logs ring tokens, ring ids, transcripts, webhook keys, or the xAI key.
 """
@@ -48,6 +49,9 @@ MAX_TEXT_FIELDS = 32
 MAX_EVENT_ID_LENGTH = 200
 EVENT_FRESHNESS_WINDOW = timedelta(minutes=5)
 
+_DEVICE_DELIVERY_RE = re.compile(
+    r"^ring_(?P<device>[0-9A-Fa-f]{12})-\d+-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 _AUTHORIZATION_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
 _BEARER_PREFIX = "Bearer "
 _FORWARDED_SOURCE_FIELDS = frozenset(
@@ -162,6 +166,22 @@ def ring_tokens_from_env(primary_token: str, primary_ring_id: str, extra: str) -
     if len({ring.token for ring in rings}) != len(rings):
         raise ValueError("pebble ring tokens must be unique")
     return tuple(rings)
+
+
+def ring_id_for_event(event_id: str, token_ring_id: str) -> tuple[str, str]:
+    """Return ``(ring_id, source)`` for one event.
+
+    The Index app builds a recording's delivery id as
+    ``ring_<device id>-<collection index>-<uuid>`` (coredevices/mobileapp
+    ``RingSync.kt``). The lowercased device id is the ring id. Text-only
+    deliveries (``text-<n>``) and derived ids carry no device, so they use the
+    ring whose token signed the request.
+    """
+
+    match = _DEVICE_DELIVERY_RE.fullmatch(event_id)
+    if match is None:
+        return token_ring_id, "token"
+    return match["device"].lower(), "delivery-id"
 
 
 def ring_for_authorization(authorization: str, rings: tuple[RingToken, ...]) -> str | None:
@@ -622,8 +642,8 @@ async def relay_event(
             "pebble_not_configured",
             "PEBBLE_RING_TOKEN is not configured",
         )
-    ring_id = ring_for_authorization(request.headers.get("Authorization", ""), settings.rings)
-    if ring_id is None:
+    token_ring_id = ring_for_authorization(request.headers.get("Authorization", ""), settings.rings)
+    if token_ring_id is None:
         raise PebbleRequestError(
             HTTPStatus.UNAUTHORIZED,
             "unauthorized",
@@ -634,6 +654,7 @@ async def relay_event(
     now = datetime.now(timezone.utc)
     event = _normalize(fields, audio, request.headers, now=now)
     route = press_route_for(event["event_type"])
+    ring_id, ring_id_source = ring_id_for_event(event["event_id"], token_ring_id)
     needs_transcript = event["transcript"] is None
     if needs_transcript and audio is None:
         raise PebbleRequestError(
@@ -651,7 +672,7 @@ async def relay_event(
     duration = None if needs_transcript else _parse_duration(fields.get("audio_duration_seconds"))
     claim = ledger.claim(event["event_id"])
     if claim == "duplicate":
-        LOGGER.info("pebble relay duplicate event_id=%s", _escaped_log_value(event["event_id"]))
+        LOGGER.info("pebble relay duplicate event=%s", event_log_id(event["event_id"]))
         return {"status": "duplicate", "event_id": event["event_id"], "duplicate": True}
     if claim == "in_progress":
         raise PebbleRequestError(
@@ -661,7 +682,7 @@ async def relay_event(
             detail="event_id",
         )
     try:
-        clip = _archive_clip(archive, ring_id, event, audio, filename, content_type, fields, request.headers, now)
+        clip = _archive_clip(archive, ring_id, ring_id_source, event, audio, filename, content_type, fields, request.headers, now)
         webhook_url, webhook_key = require_webhook(settings, route)
         transcript_text = event["transcript"]
         if needs_transcript:
@@ -682,8 +703,8 @@ async def relay_event(
         raise
     ledger.mark_forwarded(event["event_id"])
     LOGGER.info(
-        "pebble relay forwarded event_id=%s press_count=%s destination=%s",
-        _escaped_log_value(event["event_id"]),
+        "pebble relay forwarded event=%s press_count=%s destination=%s",
+        event_log_id(event["event_id"]),
         int(route.press_count),
         route.destination,
     )
@@ -693,6 +714,7 @@ async def relay_event(
 def _archive_clip(
     archive: PebbleAudioArchive,
     ring_id: str,
+    ring_id_source: str,
     event: dict[str, Any],
     audio: bytes | None,
     filename: str,
@@ -705,6 +727,7 @@ def _archive_clip(
         return None
     return archive.store(
         ring_id=ring_id,
+        ring_id_source=ring_id_source,
         event_id=event["event_id"],
         gesture=event["event_type"],
         recorded_at=event["timestamp"],
@@ -829,6 +852,15 @@ def _validate_event_freshness(timestamp: str, *, now: datetime, detail: str) -> 
             "event timestamp is outside the freshness window",
             detail=detail,
         )
+
+
+def event_log_id(event_id: str) -> str:
+    """The id logs use for an event. Raw ids embed the ring's device id, so logs never carry them.
+
+    It matches the hash suffix of the event's archived file name.
+    """
+
+    return hashlib.sha256(event_id.encode()).hexdigest()[:16]
 
 
 def _escaped_log_value(value: str) -> str:

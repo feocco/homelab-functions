@@ -226,10 +226,12 @@ docker compose exec homelab-functions \
   python -m homelab.pebble_archive manifest --verify --out /app/data/pebble-manifest.jsonl
 ```
 
-Each ring gets its own token, because the Index webhook payload has no device
-id. `PEBBLE_RING_TOKEN` is the first ring and archives as `PEBBLE_RING_ID`
-(default `ring-1`). More rings go in `PEBBLE_RING_TOKENS` as comma-separated
-`ring_id=token` pairs. Ring ids are 1 to 32 characters of `a-z`, `0-9` and
+The ring id is the device id inside the delivery id the Index app sends
+(`ring_<12 hex>-<collection index>-<uuid>`), lowercased, so several rings can
+share one URL and one token. A delivery without it (a text-only `text-<n>` id
+or an id derived by this server) uses the ring of the bearer token instead:
+`PEBBLE_RING_TOKEN` archives as `PEBBLE_RING_ID` (default `ring-1`), and
+`PEBBLE_RING_TOKENS` adds comma-separated `ring_id=token` pairs. Ring ids are 1 to 32 characters of `a-z`, `0-9` and
 `-`. A malformed or repeated entry stops the process at startup. See
 [Pebble ring relay](docs/architecture.md#pebble-ring-relay) for the tailnet
 fallback and the homelab-config follow-up.

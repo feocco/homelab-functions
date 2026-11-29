@@ -218,13 +218,22 @@ happens before an attached audio file is persisted.
 
 ### Ring identity
 
-Index webhook protocol version 1 sends `audio`, `transcription`, `recordedAt`,
-`client` (always `ring`) and the `X-Index-*` headers. None of them identifies
-the ring. So each ring authenticates with its own bearer token, and the token
-decides the ring: `PEBBLE_RING_TOKEN` is `PEBBLE_RING_ID` (default `ring-1`),
-and `PEBBLE_RING_TOKENS` adds `ring_id=token` pairs. Both rings can share
-the same URL. A `ring_id` or `device_id` form field cannot override the
-token. Gesture routing is the same on every ring.
+Index webhook protocol version 1 has no device field. The delivery id does
+carry one: the app builds a recording's `X-Index-Delivery` as
+`ring_<device id>-<collection index>-<uuid>` (`RingSync.kt` in
+coredevices/mobileapp), with a 12-hex-digit device id that stays the same for
+every recording from one ring. `ring_id_for_event` uses that device id,
+lowercased, as the ring id (`ring_id_source: delivery-id`). Text-only
+deliveries (`text-<n>`) and ids this server derives have no device id, so
+they fall back to the ring whose bearer token signed the request
+(`ring_id_source: token`): `PEBBLE_RING_TOKEN` is `PEBBLE_RING_ID` (default
+`ring-1`), and `PEBBLE_RING_TOKENS` adds `ring_id=token` pairs. A `ring_id` or
+`device_id` form field is ignored. Gesture routing is the same on every ring,
+and rings may share one URL and one token.
+
+Logs name an event by `event_log_id`, the first 16 hex digits of
+`sha256(event_id)`, which is also the suffix of its archived file name. Raw
+event ids embed the device id, so they never reach the logs.
 
 ### Audio archive
 
