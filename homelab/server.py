@@ -400,6 +400,10 @@ def default_action(title: str) -> str:
     return f"NOTIFY_JOE_{slug or 'ACTION'}"
 
 
+IMMEDIATE_DELIVERY_TTL = 0
+IMMEDIATE_DELIVERY_PRIORITY = "high"
+
+
 def build_service_data(notification: dict[str, Any]) -> dict[str, Any]:
     service_data: dict[str, Any] = {
         "title": notification["title"],
@@ -410,8 +414,8 @@ def build_service_data(notification: dict[str, Any]) -> dict[str, Any]:
     # ttl=0 + priority=high forces immediate wake/delivery for every notify.
     # Docs: https://companion.home-assistant.io/docs/notifications/critical-notifications/
     data: dict[str, Any] = {
-        "ttl": 0,
-        "priority": "high",
+        "ttl": IMMEDIATE_DELIVERY_TTL,
+        "priority": IMMEDIATE_DELIVERY_PRIORITY,
     }
 
     for field in ("tag", "group"):

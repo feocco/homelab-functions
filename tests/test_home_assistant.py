@@ -1,8 +1,10 @@
 import asyncio
 import os
 import unittest
+from typing import cast
 from unittest.mock import patch
 
+from aiohttp import ClientWebSocketResponse
 from homelab.home_assistant import (
     HomeAssistantConfig,
     HomeAssistantError,
@@ -188,8 +190,7 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_event_handler_can_make_request_on_same_websocket(self):
         websocket = FakeWebSocket([])
         client = self.make_client()
-        # FakeWebSocket stands in for the aiohttp socket on this test seam.
-        client._ws = websocket  # pyright: ignore[reportAttributeAccessIssue]
+        client._ws = cast(ClientWebSocketResponse, websocket)
         handler_results = []
 
         async def handler(_event):
@@ -215,4 +216,19 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
                 "service_data": {"entity_id": "script.test"},
             },
             websocket.sent,
+        )
+
+    async def test_pending_result_matches_an_int_id_and_ignores_a_string_id(self):
+        client = self.make_client()
+        future = asyncio.get_running_loop().create_future()
+        client._pending[1] = future
+
+        client._finish_pending({"id": "1", "success": True, "result": {"ok": False}})
+
+        self.assertFalse(future.done())
+        self.assertIs(client._pending[1], future)
+        client._finish_pending({"id": 1, "success": True, "result": {"ok": True}})
+        self.assertEqual(
+            await future,
+            {"id": 1, "success": True, "result": {"ok": True}},
         )

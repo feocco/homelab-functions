@@ -1,7 +1,6 @@
 """Newline-delimited JSON-RPC MCP server for homelab-functions actions.
 
-The process speaks MCP on stdout and keeps logs on stderr. It uses the
-standard library plus homelab.access and homelab.client.
+The process speaks MCP on stdout and keeps logs on stderr.
 """
 
 from __future__ import annotations

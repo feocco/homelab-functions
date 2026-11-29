@@ -494,9 +494,6 @@ ACCESS_VECTOR = AccessVector(
 )
 
 
-# Phone-reachable URL for the Pebble app. homelab-config already publishes this
-# hostname: UniFi DNS on the LAN, DNS-only tailnet address off the LAN, Caddy
-# reverse proxy with no Authentik gate. Do not invent a new public name.
 PEBBLE_PHONE_URL = "https://homelab-functions.home.feocco.com/v1/pebble"
 # Existing Tailscale Serve mapping (hosts/macmini/tailscale-serve.yaml).
 PEBBLE_TAILNET_HTTP_URL = "http://100.81.237.11:8091/v1/pebble"

@@ -1999,6 +1999,7 @@ class ServiceDocsTests(unittest.IsolatedAsyncioTestCase):
                 items = parameter["schema"].get("items", {})
                 for child in items.get("properties", {}):
                     nested = rows[f"{parameter['name']}[].{child}"]
+                    self.assertEqual(nested.attrs.get("class"), "nested")
                     self.assertEqual(
                         nested.cell("Required").text(),
                         "required" if child in items.get("required", ()) else "optional",
