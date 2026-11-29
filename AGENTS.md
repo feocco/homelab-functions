@@ -71,10 +71,12 @@ Never build custom auth. If auth is needed, reuse the homelab IdP (Authentik via
 Human or browser sign-in to homelab services uses Authentik through Caddy
 `forward_auth`. Machine callers use scoped bearer tokens. Scripts, MCP
 clients, and bots send `Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN` for
-every protected AccessVector route. The Pebble ring sends
-`Authorization: Bearer $PEBBLE_RING_TOKEN` to `POST /v1/pebble` only. That
-ring token is not `HOMELAB_FUNCTIONS_TOKEN` and does not authorize any
-other route.
+every protected AccessVector route. Each Pebble ring sends its own token,
+`Authorization: Bearer $PEBBLE_RING_TOKEN` or an entry of
+`PEBBLE_RING_TOKENS`, to `POST /v1/pebble` only. Ring tokens are not
+`HOMELAB_FUNCTIONS_TOKEN` and do not authorize any other route. The ring id
+comes from the device id in the delivery id, else from the token; other
+payload fields never set it. Logs use `event_log_id`, never raw event ids.
 
 ## Access parity
 
@@ -111,6 +113,10 @@ other route.
   have no default. Any other gesture is rejected. Missing work configuration
   returns 503 `work_webhook_not_configured` and must not forward to the
   personal webhook. Do not add a second route for this split.
+- Pebble audio is kept permanently in `homelab/pebble_archive.py`, byte for
+  byte, keyed by ring. It never leaves the host: not in the JSON forward, not
+  in logs, not through an MCP tool or client method. Do not log ring ids or
+  transcripts. Test fixtures use the synthetic tone in `tests/fixtures/`.
 - Do not add generic Home Assistant state, event, or service-call
   operations to the registry. Use `homelab.HomeAssistantWebSocketClient`
   for that work.

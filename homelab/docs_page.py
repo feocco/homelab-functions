@@ -622,7 +622,7 @@ curl -sS -X POST "$HOMELAB_FUNCTIONS_URL/v1/pebble" \\
         + _cell("Constraints", escape(note))
         + "</tr>"
         for name, where, kind, note in (
-            ("audio", "multipart file", "binary", "Stored locally until the TTL. Never forwarded."),
+            ("audio", "multipart file", "binary", "Archived permanently on this host, byte for byte, keyed by ring. Never forwarded."),
             ("transcription", "text or JSON", "string", "When missing and audio is present, xAI transcribes it."),
             ("recordedAt", "text or JSON", "string", "Unix milliseconds within five minutes of the server clock. One of recordedAt or timestamp is required."),
             ("timestamp", "text or JSON", "string", "ISO-8601 time within five minutes of the server clock. One of recordedAt or timestamp is required."),
@@ -743,7 +743,9 @@ def _main() -> str:
       <tr>{_cell("Variable", _code("XAI_API_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Used only when audio arrives without a transcription.")}</tr>
       <tr>{_cell("Variable", _code("GROK_FEEDBACK_WEBHOOK_URL"))}{_cell("Default", "None.")}{_cell("Notes", "Process env for feedback delivery. Optional. The Actions secret is HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_URL; render-service-env strips that prefix.")}</tr>
       <tr>{_cell("Variable", _code("GROK_FEEDBACK_WEBHOOK_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Process env bearer for that webhook. The Actions secret is HOMELAB_FUNCTIONS__GROK_FEEDBACK_WEBHOOK_KEY. Never logged.")}</tr>
-      <tr>{_cell("Variable", _code("PEBBLE_AUDIO_TTL_SECONDS"))}{_cell("Default", _code("86400"))}{_cell("Notes", "How long local audio is kept. The event-id dedupe row is kept.")}</tr>
+      <tr>{_cell("Variable", _code("PEBBLE_RING_ID"))}{_cell("Default", _code("ring-1"))}{_cell("Notes", "Ring id archived for " + _code("PEBBLE_RING_TOKEN") + ".")}</tr>
+      <tr>{_cell("Variable", _code("PEBBLE_RING_TOKENS"))}{_cell("Default", "None.")}{_cell("Notes", "More rings as comma-separated " + _code("ring_id=token") + " pairs. Secret. Never logged.")}</tr>
+      <tr>{_cell("Variable", _code("PEBBLE_AUDIO_DIR"))}{_cell("Default", _code("/app/data/pebble-audio"))}{_cell("Notes", "Permanent per-ring audio archive with JSON sidecars. No TTL.")}</tr>
     </tbody>
   </table></div>
   <p>The Cursor plugin starts the MCP server with this <code>mcp.json</code> entry:</p>

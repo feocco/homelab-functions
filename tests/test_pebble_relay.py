@@ -21,6 +21,7 @@ from homelab.pebble import (
     PebbleRequestError,
     XaiSpeechTranscriber,
     bearer_token_matches,
+    event_log_id,
     timestamp_from_recorded_at,
 )
 from homelab.server import Config, create_app
@@ -107,7 +108,6 @@ def make_config(tmp: Path, **overrides) -> Config:
         "xai_api_key": XAI_KEY,
         "pebble_ledger_path": str(tmp / "pebble.sqlite3"),
         "pebble_audio_dir": str(tmp / "audio"),
-        "pebble_audio_ttl_seconds": 86400,
     }
     values.update(overrides)
     for name in ("catalog.json", "targets.json"):
@@ -148,7 +148,8 @@ class ConfigDefaultTests(unittest.TestCase):
         self.assertEqual(config.grok_pebble_webhook_url, DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
         self.assertEqual(config.grok_pebble_work_webhook_url, "")
         self.assertEqual(config.grok_pebble_work_webhook_key, "")
-        self.assertEqual(config.pebble_audio_ttl_seconds, 86400)
+        self.assertEqual(config.pebble_ring_id, "ring-1")
+        self.assertEqual(config.pebble_ring_tokens, "")
         self.assertEqual(config.pebble_ring_token, "")
 
     def test_blank_work_webhook_env_stays_unset(self):
@@ -239,11 +240,13 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 "event_type",
                 "original",
                 "recordedAt",
+                "ring_id",
                 "timestamp",
                 "transcript",
                 "transcription",
             },
         )
+        self.assertEqual(payload["ring_id"], "ring-1")
         self.assertNotIn("audio", payload)
         self.assertNotIn("must-not-leave-host", json.dumps(payload))
         self.assertNotIn(AUDIO.decode(), json.dumps(payload))
@@ -268,7 +271,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(payload["audio_duration_seconds"])
         self.assertNotIn(AUDIO.decode(), json.dumps(payload))
         self.assertEqual(self.transcriber.calls, [])
-        stored = list((self.root / "audio").glob("*.m4a"))
+        stored = list((self.root / "audio").rglob("*.m4a"))
         self.assertEqual(len(stored), 1)
         self.assertEqual(stored[0].read_bytes(), AUDIO)
 
@@ -324,7 +327,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             audio=AUDIO,
             headers=headers,
         )
-        stored = list((self.root / "audio").glob("*.m4a"))
+        stored = list((self.root / "audio").rglob("*.m4a"))
         self.assertEqual(first.status, 200)
         self.assertEqual(len(stored), 1)
 
@@ -338,7 +341,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(duplicate.status, 200)
         self.assertTrue((await duplicate.json())["duplicate"])
         self.assertEqual(stored[0].read_bytes(), AUDIO)
-        current = list((self.root / "audio").glob("*.m4a"))
+        current = list((self.root / "audio").rglob("*.m4a"))
         self.assertEqual(current, stored)
         self.assertNotIn(replacement, [path.read_bytes() for path in current])
 
@@ -383,7 +386,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(completed_duplicate.status, 200)
         self.assertTrue((await completed_duplicate.json())["duplicate"])
         self.assertEqual(len(blocking.calls), 1)
-        stored = list((self.root / "audio").glob("*.m4a"))
+        stored = list((self.root / "audio").rglob("*.m4a"))
         self.assertEqual(len(stored), 1)
         self.assertEqual(stored[0].read_bytes(), AUDIO)
 
@@ -400,53 +403,33 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             self.forwarder.calls[0]["payload"]["event_id"],
         )
 
-    async def test_ttl_cleanup_removes_audio_and_keeps_the_event_id(self):
-        await self.client.close()
-        self.client = TestClient(
-            TestServer(
-                app_for(
-                    self.root,
-                    self.forwarder,
-                    self.transcriber,
-                    pebble_audio_ttl_seconds=0,
-                )
-            )
-        )
-        await self.client.start_server()
+    async def test_audio_is_kept_after_restart_and_later_events(self):
         created = await self.post_multipart(
-            transcription="expire me",
+            transcription="keep me",
             recordedAt=RECORDED_AT,
             client="ring",
             audio=AUDIO,
-            headers={"X-Index-Trigger": "single-click-hold", "X-Index-Delivery": "ttl-1"},
+            headers={"X-Index-Trigger": "single-click-hold", "X-Index-Delivery": "keep-1"},
         )
         self.assertEqual(created.status, 200)
-        self.assertEqual(len(list((self.root / "audio").glob("*.m4a"))), 1)
         follow = await self.post_json(self.json_body(event_id="other-event"))
         self.assertEqual(follow.status, 200)
-        self.assertEqual(list((self.root / "audio").glob("*.m4a")), [])
-        again = await self.post_json(
-            {
-                "event_id": "ttl-1",
-                "event_type": "single-click-hold",
-                "recordedAt": RECORDED_AT,
-                "transcription": "expire me",
-            }
-        )
-        self.assertEqual((await again.json())["duplicate"], True)
-        self.assertEqual(len(self.forwarder.calls), 2)
+        await self.client.close()
+        self.client = TestClient(TestServer(app_for(self.root, self.forwarder, self.transcriber)))
+        await self.client.start_server()
+        stored = list((self.root / "audio").rglob("*.m4a"))
+        self.assertEqual([path.read_bytes() for path in stored], [AUDIO])
 
-    async def test_startup_cleanup_removes_expired_audio_before_a_request(self):
-        ledger = PebbleLedger(str(self.root / "pebble.sqlite3"), str(self.root / "audio"))
-        past = datetime.now(UTC) - timedelta(hours=48)
-        path = ledger.store_audio("old-event", AUDIO, ttl_seconds=0, now=past)
-        self.assertTrue(path.exists())
+    async def test_startup_leaves_legacy_flat_audio_files_in_place(self):
+        legacy = self.root / "audio" / f"{'0' * 64}.m4a"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_bytes(AUDIO)
         create_app(make_config(self.root))
-        self.assertFalse(path.exists())
+        self.assertEqual(legacy.read_bytes(), AUDIO)
 
     async def test_startup_releases_an_interrupted_pending_claim(self):
         await self.client.close()
-        ledger = PebbleLedger(str(self.root / "pebble.sqlite3"), str(self.root / "audio"))
+        ledger = PebbleLedger(str(self.root / "pebble.sqlite3"))
         self.assertEqual(ledger.claim("interrupted-event"), "new")
         self.client = TestClient(TestServer(app_for(self.root, self.forwarder, self.transcriber)))
         await self.client.start_server()
@@ -496,7 +479,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(future_response.status, 400)
         self.assertEqual((await future_response.json())["error"]["detail"], "timestamp")
         self.assertEqual(self.forwarder.calls, [])
-        self.assertEqual(list((self.root / "audio").glob("*.m4a")), [])
+        self.assertEqual(list((self.root / "audio").rglob("*.m4a")), [])
 
     async def test_transcription_failure_does_not_stick_as_a_duplicate(self):
         self.transcriber.fail = True
@@ -703,7 +686,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(AUDIO.decode(), text)
         self.assertNotIn("secret-free transcript", text)
 
-    async def test_event_ids_are_escaped_before_logging(self):
+    async def test_logs_name_events_by_hash_not_raw_id(self):
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)
         logger = logging.getLogger("homelab-functions")
@@ -720,8 +703,9 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             logger.removeHandler(handler)
             logger.setLevel(previous)
         text = stream.getvalue()
-        self.assertEqual(text.count(r'event_id="line-one\nforged-entry"'), 2)
-        self.assertNotIn("event_id=line-one\nforged-entry", text)
+        self.assertEqual(text.count(f"event={event_log_id(event_id)}"), 2)
+        self.assertNotIn("line-one", text)
+        self.assertNotIn("forged-entry", text)
 
     async def test_real_forwarder_posts_json_with_bearer_and_no_audio(self):
         captured = {}

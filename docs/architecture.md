@@ -211,12 +211,57 @@ that code, and does not call the personal webhook. Any other trigger,
 including `test-event`, is 400 `unknown_press_count` and is not forwarded.
 The ring posts `multipart/form-data` for each hold gesture. When a recording
 has no transcription, the server transcribes it with xAI and still forwards
-only JSON. The audio file stays on disk until
-`PEBBLE_AUDIO_TTL_SECONDS` (default 24 hours). The event id is stored in
-SQLite and still dedupes after the audio file is gone, including across a
-restart. Only allowlisted Pebble fields leave the host, timestamps must be
-within five minutes of the server clock, and duplicate detection happens
-before an attached audio file is persisted. The 9 MiB request-body limit is
+only JSON. The event id is stored in SQLite and dedupes across a restart.
+Only allowlisted Pebble fields and the `ring_id` leave the host, timestamps
+must be within five minutes of the server clock, and duplicate detection
+happens before an attached audio file is persisted.
+
+### Ring identity
+
+Index webhook protocol version 1 has no device field. The delivery id does
+carry one: the app builds a recording's `X-Index-Delivery` as
+`ring_<device id>-<collection index>-<uuid>` (`RingSync.kt` in
+coredevices/mobileapp), with a 12-hex-digit device id that stays the same for
+every recording from one ring. `ring_id_for_event` uses that device id,
+lowercased, as the ring id (`ring_id_source: delivery-id`). Text-only
+deliveries (`text-<n>`) and ids this server derives have no device id, so
+they fall back to the ring whose bearer token signed the request
+(`ring_id_source: token`): `PEBBLE_RING_TOKEN` is `PEBBLE_RING_ID` (default
+`ring-1`), and `PEBBLE_RING_TOKENS` adds `ring_id=token` pairs. A `ring_id` or
+`device_id` form field is ignored. Gesture routing is the same on every ring,
+and rings may share one URL and one token.
+
+Logs name an event by `event_log_id`, the first 16 hex digits of
+`sha256(event_id)`, which is also the suffix of its archived file name. Raw
+event ids embed the device id, so they never reach the logs.
+
+### Audio archive
+
+`homelab/pebble_archive.py` keeps every recording permanently, with no TTL:
+
+    pebble-audio/<ring_id>/<YYYY>/<MM>/<DD>/<YYYYMMDDTHHMMSSmmmZ>_<sha256(event_id)[:16]>.m4a
+    pebble-audio/<ring_id>/<YYYY>/<MM>/<DD>/<same>.json
+
+Dates are UTC, from `recordedAt`. The `.m4a` holds the uploaded bytes exactly
+(AAC-LC, mono, 16 kHz from the ring), never re-encoded. The sidecar
+(`schema: pebble-clip/1`) records the event id, ring, gesture, recorded and
+received times, transcript and its source (`ring` or `xai-stt`), the audio
+sha256 and size, codec, sample rate, channels and container duration read
+from the MP4 boxes, and the Pebble form fields and `X-Index-*` headers with
+auth, signature and secret-named fields dropped. Files are written to a temp
+name and renamed. The path depends only on the ring, the recording time and
+the event id, and an existing clip is never overwritten, so retries converge.
+Audio is archived before the forward, so a webhook failure or a missing work
+destination still keeps the recording. Audio files from before this change
+stay where they were, flat under `pebble-audio/`, and are no longer deleted.
+
+`python -m homelab.pebble_archive manifest [--root DIR] [--out FILE] [--verify]`
+writes one JSONL row per clip (`audio_path` relative to the root, transcript,
+ring, gesture, recorded time, duration, sample rate, codec, sha256, event id).
+`--verify` recomputes each sha256.
+
+Size: the ring's AAC is about 24 to 32 kbit/s, so roughly 11 to 15 MB per hour
+of speech, plus about 1 KB of sidecar per clip. The 9 MiB request-body limit is
 scoped to this route; other routes keep aiohttp's default 1 MiB limit.
 
 The route is declared in `HTTP_ONLY_OPERATIONS` in `homelab/access.py`, not in
@@ -255,7 +300,7 @@ so also render `HOMELAB_FUNCTIONS__GROK_PEBBLE_WORK_WEBHOOK_URL` and
 GitHub secrets are set, and skip them when they are unset. Leave the route,
 DNS, and Tailscale Serve config as they are. The container
 already mounts `./data` on `/app/data`, which holds the dedupe ledger and the
-short-lived audio files. `GET /docs` on the existing service is the catalog
+permanent audio archive. `GET /docs` on the existing service is the catalog
 `docs_url` for this API, so the catalog generator does not need a new path.
 
 ## What changes together
