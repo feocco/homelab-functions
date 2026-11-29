@@ -7,6 +7,8 @@
 # - actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 (v6.1.0)
 # - Gemini CLI 0.70.0 (stable, 2026-11-19; newer 0.71.x is under the 7-day age floor)
 # - ghcr.io/github/github-mcp-server linux/amd64 v0.27.0 digest
+# - code-review extension vendored from gemini-cli-extensions/code-review@dd1a10d2c9d07b2ebade866590fdfa59cd8f9d04
+#   (Gemini CLI 0.70.0 cannot git-clone extensions: GIT_CONFIG_SYSTEM)
 #
 # Do not use pull_request_target. Do not grant issues:write, id-token, or contents:write.
 
@@ -84,6 +86,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install vendored code-review extension
+        run: |
+          set -euo pipefail
+          # Gemini CLI 0.70.0 cannot git-clone extensions (GIT_CONFIG_SYSTEM).
+          # Use the copy vendored from gemini-cli-extensions/code-review@dd1a10d2c9d07b2ebade866590fdfa59cd8f9d04.
+          mkdir -p "${HOME}/.gemini/extensions/code-review" .gemini/commands
+          cp -a .github/gemini/code-review/. "${HOME}/.gemini/extensions/code-review/"
+          cp .github/gemini/code-review/commands/pr-code-review.toml .gemini/commands/pr-code-review.toml
+
       - name: Prepare review context
         env:
           REPOSITORY: ${{ github.repository }}
@@ -94,7 +105,8 @@ jobs:
           jq -n \
             --arg repo "${REPOSITORY}" \
             --arg pr "${PULL_REQUEST_NUMBER}" \
-            '{repository: $repo, pull_request_number: $pr}' > .gemini/context.json
+            --arg context "" \
+            '{repository: $repo, pull_request_number: $pr, additional_context: $context}' > .gemini/context.json
 
       - name: Run Gemini pull request review
         id: gemini_pr_review
@@ -103,6 +115,9 @@ jobs:
           GEMINI_CLI_TRUST_WORKSPACE: "true"
           GITHUB_TOKEN: ${{ github.token }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST_NUMBER: ${{ steps.pr.outputs.number }}
+          ADDITIONAL_CONTEXT: ""
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
           gemini_cli_version: "0.70.0"
@@ -144,8 +159,4 @@ jobs:
                 "core": []
               }
             }
-          extensions: |
-            [
-              "https://github.com/gemini-cli-extensions/code-review"
-            ]
           prompt: /pr-code-review

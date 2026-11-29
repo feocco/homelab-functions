@@ -1,0 +1,6 @@
+Vendored from https://github.com/gemini-cli-extensions/code-review
+Commit: dd1a10d2c9d07b2ebade866590fdfa59cd8f9d04 (2026-03-10)
+License: Apache-2.0 (see LICENSE)
+Used because Gemini CLI 0.70.0 cannot git-clone extensions in GitHub Actions
+(GIT_CONFIG_SYSTEM / allowUnsafeConfigPaths). Do not edit these files in place;
+refresh from that commit, or a newer reviewed commit, as a set.
