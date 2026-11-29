@@ -39,7 +39,11 @@ It reads `HOMELAB_FUNCTIONS_URL` and `HOMELAB_FUNCTIONS_TOKEN`.
 ## Tests
 
 ```bash
+./.venv/bin/pip install -e '.[test,lint]'
 ./.venv/bin/pytest -q
+./.venv/bin/ruff check .
+./.venv/bin/ruff format --check .
+./.venv/bin/pyright
 ```
 
 `tests/test_access_vector_parity.py` fails when the registry, routes,

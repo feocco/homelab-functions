@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from .feedback import notification_id_from_action
 from .home_assistant import HomeAssistantConfig, HomeAssistantWebSocketClient
 from .notification_ledger import NotificationLedger
-
 
 LOGGER = logging.getLogger(__name__)
 MOBILE_ACTION_EVENT = "mobile_app_notification_action"
@@ -50,7 +50,9 @@ class NotificationActionRecorder:
         ledger: NotificationLedger,
         config: HomeAssistantConfig,
         *,
-        client_factory: Callable[[HomeAssistantConfig], HomeAssistantWebSocketClient] = HomeAssistantWebSocketClient,
+        client_factory: Callable[
+            [HomeAssistantConfig], HomeAssistantWebSocketClient
+        ] = HomeAssistantWebSocketClient,
         reconnect_delay_seconds: float = 10,
         on_recorded: Callable[[dict[str, Any], dict[str, Any]], Any] | None = None,
     ) -> None:

@@ -16,6 +16,10 @@ dependencies = [
 test = [
   "pytest>=8,<9",
 ]
+lint = [
+  "ruff>=0.17.6,<0.18",
+  "pyright>=1.1.414,<1.2",
+]
 
 [project.scripts]
 homelab-functions = "homelab.server:main"
@@ -26,3 +30,74 @@ include = ["homelab*"]
 
 [tool.setuptools.package-data]
 homelab = ["feedback_widget.js"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["homelab", "tests"]
+
+[tool.ruff.lint]
+# Ruff 0.17's built-in selection is the curated bug-finding set. The ignores
+# below are the local baseline: rules that are noisy here, or findings in
+# files the open credit-alerts PR (#18) already edits. Drop a per-file entry
+# when that file is cleaned up.
+ignore = [
+  # Recorders, the MCP tool boundary, and the local verify harness catch
+  # Exception on purpose so one failure stays on their own error path.
+  "BLE001",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Import order and mechanical pyupgrade hits in modules #18 already rewrites.
+# Leaving them keeps this branch from colliding with that diff.
+"homelab/__init__.py" = ["I001"]
+"homelab/client.py" = ["I001"]
+"homelab/docs_page.py" = ["I001"]
+"homelab/notification_ledger.py" = ["I001", "UP017", "UP035"]
+"homelab/pebble.py" = ["I001", "UP017", "UP037", "UP041", "SIM117", "FURB162"]
+# Not on this branch yet. PR #18 adds these files; the ignores match the
+# findings there so that PR stays green after this gate lands.
+"homelab/credits.py" = ["I001", "UP017"]
+"tests/test_credits.py" = ["I001", "PIE810", "UP017"]
+"homelab/server.py" = ["I001", "UP037", "UP041", "SIM117"]
+# Parity tests exec generated snippets and assert the exception type they raise.
+"tests/test_access_vector_parity.py" = ["I001", "SIM117", "UP012", "FURB167", "S102", "TRY004"]
+
+[tool.ruff.format]
+# Same files as the lint baseline. A reformat would collide with PR #18.
+exclude = [
+  "README.md",
+  "homelab/__init__.py",
+  "homelab/access.py",
+  "homelab/client.py",
+  "homelab/consumers.py",
+  "homelab/docs_page.py",
+  "homelab/notification_ledger.py",
+  "homelab/pebble.py",
+  "homelab/server.py",
+  "tests/test_access_vector_parity.py",
+  # Added by PR #18. Excluded so that branch is not reformatted by this gate.
+  "homelab/credits.py",
+  "tests/test_credits.py",
+]
+
+[tool.pyright]
+include = ["homelab", "tests", ".cursor/skills/verify-homelab-functions"]
+exclude = [".venv", "**/__pycache__"]
+# Basic-mode findings already in files PR #18 edits: frozen-dataclass
+# lookup set through object.__setattr__, sqlite lastrowid, and test doubles.
+# These files stay out of the gate so this branch does not rewrite them.
+ignore = [
+  "homelab/access.py",
+  "homelab/notification_ledger.py",
+  "homelab/pebble.py",
+  "tests/test_access_vector_parity.py",
+  # PR #18 test doubles and fixtures. Not part of this branch.
+  "tests/test_credits.py",
+]
+# __all__ is built from the lazy export map, which pyright cannot follow.
+reportUnsupportedDunderAll = "none"
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+venvPath = "."
+venv = ".venv"

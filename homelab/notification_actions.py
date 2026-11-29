@@ -2,8 +2,8 @@ from __future__ import annotations
 
 """Helpers for routing Home Assistant mobile notification action events."""
 
-from typing import Any, Callable
-
+from collections.abc import Callable
+from typing import Any
 
 ACTION_SEPARATOR = "::"
 MOBILE_ACTION_EVENT = "mobile_app_notification_action"

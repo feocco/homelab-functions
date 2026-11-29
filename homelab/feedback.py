@@ -21,7 +21,6 @@ from aiohttp import ClientSession, ClientTimeout
 
 from .notification_actions import ACTION_SEPARATOR
 
-
 LOGGER = logging.getLogger("homelab-functions")
 FEEDBACK_ACTION_PREFIX = "NOTIFICATION_FEEDBACK"
 FEEDBACK_KINDS = ("notification", "ui", "voice")
@@ -100,7 +99,9 @@ def origin_allowed(origin: str | None) -> bool:
 def webhook_payload(record: dict[str, Any]) -> dict[str, Any]:
     kind = record["kind"]
     payload: dict[str, Any] = {
-        "type": "homelab.notification_feedback.v1" if kind == "notification" else "homelab.feedback.v1",
+        "type": "homelab.notification_feedback.v1"
+        if kind == "notification"
+        else "homelab.feedback.v1",
         "kind": kind,
         "feedback_id": record["id"],
         "notification_id": record.get("notification_id"),
@@ -118,8 +119,9 @@ def webhook_payload(record: dict[str, Any]) -> dict[str, Any]:
 
 async def post_feedback_webhook(url: str, key: str, payload: dict[str, Any], timeout: float) -> int:
     timeout_cfg = ClientTimeout(total=timeout)
-    async with ClientSession(timeout=timeout_cfg) as session:
-        async with session.post(
+    async with (
+        ClientSession(timeout=timeout_cfg) as session,
+        session.post(
             url,
             json=payload,
             headers={
@@ -127,9 +129,10 @@ async def post_feedback_webhook(url: str, key: str, payload: dict[str, Any], tim
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
-        ) as response:
-            await response.read()
-            return response.status
+        ) as response,
+    ):
+        await response.read()
+        return response.status
 
 
 async def deliver_feedback(
@@ -142,7 +145,12 @@ async def deliver_feedback(
     timeout: float,
 ) -> dict[str, Any]:
     if not url or not key:
-        delivery = {"status": "not_configured", "attempts": 0, "backoff_seconds": 0.0, "last_error": ""}
+        delivery = {
+            "status": "not_configured",
+            "attempts": 0,
+            "backoff_seconds": 0.0,
+            "last_error": "",
+        }
         _log_delivery(record["id"], delivery)
         return delivery
 
@@ -280,7 +288,9 @@ def _attachment_ref(payload: dict[str, Any]) -> str | None:
         raise FeedbackRejected("attachment_ref must be a non-empty string", field="attachment_ref")
     cleaned = value.strip()
     if cleaned.lower().startswith("data:"):
-        raise FeedbackRejected("attachment_ref must be a reference, not file bytes", field="attachment_ref")
+        raise FeedbackRejected(
+            "attachment_ref must be a reference, not file bytes", field="attachment_ref"
+        )
     if len(cleaned) > MAX_REF_CHARS:
         raise FeedbackRejected("attachment_ref is too long", field="attachment_ref")
     return cleaned
@@ -305,13 +315,19 @@ def feedback_fields_from_payload(payload: Any, *, user_agent: str | None = None)
     if notification_id is not None and not isinstance(notification_id, int):
         raise FeedbackRejected("notification_id must be an integer", field="notification_id")
     if kind == "notification" and notification_id is None:
-        raise FeedbackRejected("notification_id is required when kind is notification", field="notification_id")
+        raise FeedbackRejected(
+            "notification_id is required when kind is notification", field="notification_id"
+        )
     if kind != "notification" and notification_id is not None:
-        raise FeedbackRejected("notification_id is only valid when kind is notification", field="notification_id")
+        raise FeedbackRejected(
+            "notification_id is only valid when kind is notification", field="notification_id"
+        )
     item_id = _optional_text(payload, "item_id", limit=200)
     if kind == "notification" and item_id is None:
         item_id = str(notification_id)
-    header_agent = user_agent.strip()[:300] if isinstance(user_agent, str) and user_agent.strip() else None
+    header_agent = (
+        user_agent.strip()[:300] if isinstance(user_agent, str) and user_agent.strip() else None
+    )
     return {
         "kind": kind,
         "service": service,

@@ -13,6 +13,12 @@ from typing import Any
 from .notification_ledger import stable_json, utc_now
 
 
+def _inserted_id(cursor: sqlite3.Cursor) -> int:
+    if cursor.lastrowid is None:
+        raise sqlite3.DatabaseError("INSERT returned no row id")
+    return cursor.lastrowid
+
+
 class FeedbackLedger:
     def __init__(self, path: str) -> None:
         self.path = path
@@ -106,7 +112,7 @@ class FeedbackLedger:
                         fields.get("notification_body"),
                     ),
                 )
-                feedback_id = int(cursor.lastrowid)
+                feedback_id = _inserted_id(cursor)
                 connection.execute(
                     """
                     INSERT INTO feedback_deliveries (
@@ -247,7 +253,7 @@ class FeedbackLedger:
                     """,
                     (feedback_id, utc_now(), action, url, note),
                 )
-                action_id = int(cursor.lastrowid)
+                action_id = _inserted_id(cursor)
         record = self.get(feedback_id) or {}
         stored = next(item for item in record.get("actions", []) if item["id"] == action_id)
         return stored, duplicate

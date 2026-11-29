@@ -17,8 +17,8 @@ class NotificationActionRecorderTests(unittest.TestCase):
         from homelab.action_recorder import record_notification_action_event
 
         with self.subTest("synthetic mobile action is attached to latest matching notification"):
-            from tempfile import TemporaryDirectory
             from pathlib import Path
+            from tempfile import TemporaryDirectory
 
             with TemporaryDirectory() as tmpdir:
                 ledger = NotificationLedger(str(Path(tmpdir) / "notifications.sqlite3"))
@@ -48,9 +48,10 @@ class NotificationActionRecorderTests(unittest.TestCase):
 
                 record = ledger.get_notification(notification["id"])
 
+        assert result is not None
+        assert record is not None
         self.assertEqual(result["status"], "recorded")
         self.assertEqual(result["notification_id"], notification["id"])
-        self.assertIsNotNone(record)
         self.assertEqual(record["status"], "responded")
         self.assertEqual(record["actions"][0]["action"], "HASS_JANITOR_CONFIRM_UPDATE::token")
         self.assertEqual(record["actions"][0]["event"]["sourceDeviceName"], "Pixel")
@@ -76,9 +77,11 @@ class HomeAssistantHelperTests(unittest.TestCase):
             websocket_url("ftp://example")
 
     def test_config_from_env_requires_home_assistant_values(self):
-        with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(HomeAssistantError, "HA_URL, HA_LONG_LIVED_TOKEN"):
-                HomeAssistantConfig.from_env()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            self.assertRaisesRegex(HomeAssistantError, "HA_URL, HA_LONG_LIVED_TOKEN"),
+        ):
+            HomeAssistantConfig.from_env()
 
     def test_config_from_env_reads_home_assistant_values(self):
         with patch.dict(
@@ -151,9 +154,11 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession(error=RuntimeError("connect failed"))
         client = self.make_client()
 
-        with patch("homelab.home_assistant.ClientSession", return_value=session):
-            with self.assertRaisesRegex(RuntimeError, "connect failed"):
-                await client.connect()
+        with (
+            patch("homelab.home_assistant.ClientSession", return_value=session),
+            self.assertRaisesRegex(RuntimeError, "connect failed"),
+        ):
+            await client.connect()
 
         self.assertTrue(session.closed)
         self.assertIsNone(client._session)
@@ -169,9 +174,11 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession(websocket=websocket)
         client = self.make_client()
 
-        with patch("homelab.home_assistant.ClientSession", return_value=session):
-            with self.assertRaisesRegex(HomeAssistantError, "bad token"):
-                await client.connect()
+        with (
+            patch("homelab.home_assistant.ClientSession", return_value=session),
+            self.assertRaisesRegex(HomeAssistantError, "bad token"),
+        ):
+            await client.connect()
 
         self.assertTrue(websocket.closed)
         self.assertTrue(session.closed)
@@ -181,11 +188,14 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_event_handler_can_make_request_on_same_websocket(self):
         websocket = FakeWebSocket([])
         client = self.make_client()
-        client._ws = websocket
+        # FakeWebSocket stands in for the aiohttp socket on this test seam.
+        client._ws = websocket  # pyright: ignore[reportAttributeAccessIssue]
         handler_results = []
 
         async def handler(_event):
-            handler_results.append(await client.call_service("script", "turn_on", {"entity_id": "script.test"}))
+            handler_results.append(
+                await client.call_service("script", "turn_on", {"entity_id": "script.test"})
+            )
 
         client.add_event_handler(handler)
 

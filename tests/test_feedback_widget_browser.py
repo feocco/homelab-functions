@@ -14,11 +14,13 @@ from tempfile import TemporaryDirectory
 import aiohttp
 import pytest
 from aiohttp import web
-
 from homelab.server import Config, create_app
 
-
-CHROME = shutil.which("google-chrome") or shutil.which("google-chrome-stable") or shutil.which("chromium")
+CHROME = (
+    shutil.which("google-chrome")
+    or shutil.which("google-chrome-stable")
+    or shutil.which("chromium")
+)
 pytestmark = pytest.mark.skipif(CHROME is None, reason="Chrome is not installed")
 
 PAGE = """<!doctype html>
@@ -123,6 +125,8 @@ class _Chrome:
     """
 
     def __init__(self, cwd: Path) -> None:
+        if CHROME is None:
+            raise RuntimeError("Chrome is not installed")
         self.profile = Path(cwd) / "chrome-profile"
         self.proc = subprocess.Popen(
             [
@@ -163,46 +167,56 @@ class _Chrome:
         raise AssertionError("Chrome exposed no page target")
 
     async def _run(self, url: str, width: int, height: int, expression: str, screenshot: bool):
-        async with aiohttp.ClientSession() as session:
-            async with session.ws_connect(await self._page_socket(session), max_msg_size=0) as ws:
-                ids = itertools.count(1)
+        async with (
+            aiohttp.ClientSession() as session,
+            session.ws_connect(await self._page_socket(session), max_msg_size=0) as ws,
+        ):
+            ids = itertools.count(1)
 
-                async def call(method: str, params: dict | None = None) -> dict:
-                    message_id = next(ids)
-                    await ws.send_json({"id": message_id, "method": method, "params": params or {}})
-                    while True:
-                        message = await ws.receive_json(timeout=15)
-                        if message.get("id") == message_id:
-                            if "error" in message:
-                                raise AssertionError(f"{method}: {message['error']}")
-                            return message.get("result", {})
+            async def call(method: str, params: dict | None = None) -> dict:
+                message_id = next(ids)
+                await ws.send_json({"id": message_id, "method": method, "params": params or {}})
+                while True:
+                    message = await ws.receive_json(timeout=15)
+                    if message.get("id") == message_id:
+                        if "error" in message:
+                            raise AssertionError(f"{method}: {message['error']}")
+                        return message.get("result", {})
 
-                await call(
-                    "Emulation.setDeviceMetricsOverride",
-                    {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
+            await call(
+                "Emulation.setDeviceMetricsOverride",
+                {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
+            )
+            await call("Page.navigate", {"url": url})
+            value = None
+            for _ in range(100):
+                result = await call(
+                    "Runtime.evaluate", {"expression": expression, "returnByValue": True}
                 )
-                await call("Page.navigate", {"url": url})
-                value = None
-                for _ in range(100):
-                    result = await call("Runtime.evaluate", {"expression": expression, "returnByValue": True})
-                    value = result.get("result", {}).get("value")
-                    if value:
-                        break
-                    await asyncio.sleep(0.1)
-                assert value, f"page never produced {expression!r}"
-                if not screenshot:
-                    return value
-                await asyncio.sleep(0.2)
-                shot = await call("Page.captureScreenshot", {"format": "png"})
-                return base64.b64decode(shot["data"])
+                value = result.get("result", {}).get("value")
+                if value:
+                    break
+                await asyncio.sleep(0.1)
+            assert value, f"page never produced {expression!r}"
+            if not screenshot:
+                return value
+            await asyncio.sleep(0.2)
+            shot = await call("Page.captureScreenshot", {"format": "png"})
+            return base64.b64decode(shot["data"])
 
     def probe(self, url: str) -> str:
-        expression = "document.getElementById('probe') && document.getElementById('probe').textContent"
-        return asyncio.run(self._run(url, 1280, 800, expression, screenshot=False))
+        expression = (
+            "document.getElementById('probe') && document.getElementById('probe').textContent"
+        )
+        value = asyncio.run(self._run(url, 1280, 800, expression, screenshot=False))
+        assert isinstance(value, str)
+        return value
 
     def screenshot(self, url: str, width: int, height: int) -> bytes:
         expression = "!!document.querySelector('[data-homelab-feedback]')"
-        return asyncio.run(self._run(url, width, height, expression, screenshot=True))
+        image = asyncio.run(self._run(url, width, height, expression, screenshot=True))
+        assert isinstance(image, bytes)
+        return image
 
 
 def test_widget_browser_behavior_and_screenshots():
@@ -232,7 +246,7 @@ def test_widget_browser_behavior_and_screenshots():
             await runner.setup()
             site = web.TCPSite(runner, "127.0.0.1", 0)
             await site.start()
-            return site._server.sockets[0].getsockname()[1]
+            return runner.addresses[0][1]
 
         broker_port = asyncio.run_coroutine_threadsafe(start_broker(), loop).result(timeout=5)
 
@@ -295,7 +309,9 @@ def test_widget_browser_behavior_and_screenshots():
                 ("expanded.html", "feedback-widget-mobile.png", "390,844"),
             ):
                 width, height = (int(part) for part in size.split(","))
-                (artifacts / filename).write_bytes(chrome.screenshot(f"http://127.0.0.1:{page_port}/{name}", width, height))
+                (artifacts / filename).write_bytes(
+                    chrome.screenshot(f"http://127.0.0.1:{page_port}/{name}", width, height)
+                )
                 assert (artifacts / filename).stat().st_size > 1000
         finally:
             if chrome is not None:

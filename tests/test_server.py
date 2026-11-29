@@ -2,12 +2,13 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 
 from aiohttp.test_utils import AioHTTPTestCase
-
 from homelab.feedback import feedback_button
 from homelab.server import (
     Config,
+    HomeAssistantClient,
     build_service_data,
     create_app,
     split_ha_notify_service,
@@ -193,7 +194,7 @@ class AppTests(AioHTTPTestCase):
             notification_ledger_path=str(Path(self.tmpdir.name) / "notifications.sqlite3"),
             notification_action_recorder_enabled=False,
         )
-        return create_app(config, ha_client=self.fake_ha)
+        return create_app(config, ha_client=cast(HomeAssistantClient, self.fake_ha))
 
     async def tearDownAsync(self):
         await super().tearDownAsync()

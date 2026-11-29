@@ -8,6 +8,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check-destructive-migrations"
 _loader = importlib.machinery.SourceFileLoader("check_destructive_migrations", str(SCRIPT))
 _spec = importlib.util.spec_from_loader(_loader.name, _loader)
+assert _spec is not None
 guard = importlib.util.module_from_spec(_spec)
 sys.modules[_loader.name] = guard
 _loader.exec_module(guard)
@@ -86,7 +87,9 @@ def test_update_split_across_lines_without_where_is_flagged():
 
 
 def test_update_where_on_next_line_passes():
-    diff = diff_for("homelab/x.py", '"""', "UPDATE notifications SET body = ''", "WHERE id = ?", '"""')
+    diff = diff_for(
+        "homelab/x.py", '"""', "UPDATE notifications SET body = ''", "WHERE id = ?", '"""'
+    )
     assert rules(diff) == []
 
 
@@ -120,12 +123,18 @@ def test_non_data_file_delete_passes():
 
 
 def test_shell_scripts_are_scanned():
-    diff = diff_for("scripts/reset.sh", "rm -rf ./data/notifications.sqlite3", 'sqlite3 "$DB" "DROP TABLE events"')
+    diff = diff_for(
+        "scripts/reset.sh",
+        "rm -rf ./data/notifications.sqlite3",
+        'sqlite3 "$DB" "DROP TABLE events"',
+    )
     assert rules(diff) == ["DROP", "data file delete"]
 
 
 def test_comment_only_lines_are_ignored():
-    diff = diff_for("homelab/x.py", "# never DROP TABLE notifications here", "-- DROP TABLE t", "x = 1")
+    diff = diff_for(
+        "homelab/x.py", "# never DROP TABLE notifications here", "-- DROP TABLE t", "x = 1"
+    )
     assert rules(diff) == []
 
 
@@ -147,7 +156,9 @@ def test_findings_carry_the_new_line_number():
 
 
 def test_main_fails_without_label_and_passes_with_it(monkeypatch, capsys):
-    monkeypatch.setattr(guard, "git_diff", lambda base, head: diff_for("homelab/x.py", "DROP TABLE t"))
+    monkeypatch.setattr(
+        guard, "git_diff", lambda base, head: diff_for("homelab/x.py", "DROP TABLE t")
+    )
     assert guard.main(["--base", "origin/main"]) == 1
     assert "major tier" in capsys.readouterr().out
     assert guard.main(["--base", "origin/main", "--approved"]) == 0

@@ -1,14 +1,13 @@
-import asyncio
 import logging
 import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import cast
 from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
-
 from homelab.feedback import (
     FEEDBACK_WEBHOOK_KEY_ENV,
     FEEDBACK_WEBHOOK_KEY_SECRET,
@@ -18,8 +17,7 @@ from homelab.feedback import (
     feedback_button,
     widget_javascript,
 )
-from homelab.server import Config, create_app
-
+from homelab.server import Config, HomeAssistantClient, create_app
 
 TOKEN = "broker-token"
 WEBHOOK_KEY = "feedback-webhook-key-value"
@@ -60,7 +58,13 @@ class FeedbackApiTests(AioHTTPTestCase):
 
         async def poster(url, key, payload, timeout):
             self.posts.append(
-                {"url": url, "key": key, "payload": payload, "timeout": timeout, "authorization": f"Bearer {key}"}
+                {
+                    "url": url,
+                    "key": key,
+                    "payload": payload,
+                    "timeout": timeout,
+                    "authorization": f"Bearer {key}",
+                }
             )
             status = self.statuses.pop(0) if self.statuses else 204
             if status == 599:
@@ -75,7 +79,7 @@ class FeedbackApiTests(AioHTTPTestCase):
         self.ha = FakeHomeAssistant()
         return create_app(
             build_config(Path(self.root.name)),
-            ha_client=self.ha,
+            ha_client=cast(HomeAssistantClient, self.ha),
             feedback_poster=poster,
             feedback_sleep=sleep,
         )
@@ -88,7 +92,12 @@ class FeedbackApiTests(AioHTTPTestCase):
         return {"Authorization": f"Bearer {TOKEN}"}
 
     async def notify(self, path="/v1/notify/joe", **body):
-        payload = {"title": "Plant status", "message": "Ficus needs water.", "tag": "plant-ficus", "group": "plant-monitor"}
+        payload = {
+            "title": "Plant status",
+            "message": "Ficus needs water.",
+            "tag": "plant-ficus",
+            "group": "plant-monitor",
+        }
         payload.update(body)
         return await self.client.post(path, json=payload, headers=self.auth())
 
@@ -109,7 +118,9 @@ class FeedbackApiTests(AioHTTPTestCase):
             self.ha.calls[1]["service_data"]["data"]["actions"],
             [feedback_button(jess_body["notification_id"])],
         )
-        self.assertEqual(self.ha.calls[0]["service_data"]["data"]["actions"][0]["behavior"], "textInput")
+        self.assertEqual(
+            self.ha.calls[0]["service_data"]["data"]["actions"][0]["behavior"], "textInput"
+        )
 
     async def test_failed_send_stays_audited_and_is_not_matched(self):
         from homelab.server import HomeAssistantError
@@ -138,10 +149,17 @@ class FeedbackApiTests(AioHTTPTestCase):
     async def test_opt_out_omits_the_reply_action(self):
         response = await self.notify(feedback=False, buttons=[{"title": "Open", "action": "OPEN"}])
         self.assertEqual(response.status, 200)
-        self.assertEqual(self.ha.calls[0]["service_data"]["data"]["actions"], [{"title": "Open", "action": "OPEN"}])
+        self.assertEqual(
+            self.ha.calls[0]["service_data"]["data"]["actions"],
+            [{"title": "Open", "action": "OPEN"}],
+        )
 
     async def test_action_limit_reserves_one_slot_unless_opted_out(self):
-        three = [{"title": "One", "action": "ONE"}, {"title": "Two", "action": "TWO"}, {"title": "Three", "action": "THREE"}]
+        three = [
+            {"title": "One", "action": "ONE"},
+            {"title": "Two", "action": "TWO"},
+            {"title": "Three", "action": "THREE"},
+        ]
         blocked = await self.notify(feedback=True, buttons=three)
         blocked_body = await blocked.json()
         self.assertEqual(blocked.status, 400)
@@ -157,18 +175,28 @@ class FeedbackApiTests(AioHTTPTestCase):
         body = await with_reply.json()
         actions = self.ha.calls[2]["service_data"]["data"]["actions"]
         self.assertEqual(with_reply.status, 200)
-        self.assertEqual([item["action"] for item in actions], ["ONE", "TWO", feedback_button(body["notification_id"])["action"]])
+        self.assertEqual(
+            [item["action"] for item in actions],
+            ["ONE", "TWO", feedback_button(body["notification_id"])["action"]],
+        )
 
     async def test_reply_links_notification_and_posts_the_notification_event(self):
         sent = await (await self.notify()).json()
         action = feedback_button(sent["notification_id"])["action"]
         recorded = await self.client.post(
             "/v1/notifications/actions",
-            json={"action": action, "reply_text": "already watered", "tag": "plant-ficus", "group": "plant-monitor"},
+            json={
+                "action": action,
+                "reply_text": "already watered",
+                "tag": "plant-ficus",
+                "group": "plant-monitor",
+            },
             headers=self.auth(),
         )
         body = await recorded.json()
-        history = await (await self.client.get("/v1/notifications?tag=plant-ficus", headers=self.auth())).json()
+        history = await (
+            await self.client.get("/v1/notifications?tag=plant-ficus", headers=self.auth())
+        ).json()
         record = history["notifications"][0]
         self.assertEqual(recorded.status, 200)
         self.assertEqual(body["notification_id"], sent["notification_id"])
@@ -235,7 +263,12 @@ class FeedbackApiTests(AioHTTPTestCase):
         )
         voice = await self.client.post(
             "/v1/feedback",
-            json={"kind": "voice", "service": "pebble", "text": "Lights off", "idempotency_key": "voice-1"},
+            json={
+                "kind": "voice",
+                "service": "pebble",
+                "text": "Lights off",
+                "idempotency_key": "voice-1",
+            },
             headers=self.auth(),
         )
         ui_body = await ui.json()
@@ -249,7 +282,11 @@ class FeedbackApiTests(AioHTTPTestCase):
         self.assertEqual(voice_body["feedback"]["kind"], "voice")
         action = await self.client.post(
             f"/v1/feedback/{ui_body['feedback_id']}/actions",
-            json={"action": "pr_opened", "url": "https://example.test/pull/88", "note": "Reader fix"},
+            json={
+                "action": "pr_opened",
+                "url": "https://example.test/pull/88",
+                "note": "Reader fix",
+            },
             headers=self.auth(),
         )
         action_body = await action.json()
@@ -273,8 +310,12 @@ class FeedbackApiTests(AioHTTPTestCase):
             json={"action": "triaged", "note": "Looking"},
             headers=self.auth(),
         )
-        fetched = await (await self.client.get(f"/v1/feedback/{ui_body['feedback_id']}", headers=self.auth())).json()
-        listed = await (await self.client.get("/v1/feedback?service=reader", headers=self.auth())).json()
+        fetched = await (
+            await self.client.get(f"/v1/feedback/{ui_body['feedback_id']}", headers=self.auth())
+        ).json()
+        listed = await (
+            await self.client.get("/v1/feedback?service=reader", headers=self.auth())
+        ).json()
         duplicate_body = await duplicate.json()
         self.assertTrue(duplicate_body["duplicate"])
         self.assertEqual(duplicate_body["action_id"], action_body["action_id"])
@@ -306,7 +347,12 @@ class FeedbackApiTests(AioHTTPTestCase):
         )
         upload = await self.client.post(
             "/v1/feedback",
-            json={"kind": "ui", "service": "reader", "text": "Shot", "attachment_ref": "data:image/png;base64,aaaa"},
+            json={
+                "kind": "ui",
+                "service": "reader",
+                "text": "Shot",
+                "attachment_ref": "data:image/png;base64,aaaa",
+            },
             headers=self.auth(),
         )
         self.assertEqual(first.status, 200)
@@ -376,12 +422,17 @@ class FeedbackApiTests(AioHTTPTestCase):
         )
         preflight = await self.client.options(
             "/v1/feedback",
-            headers={"Origin": "https://reader.home.feocco.com", "Access-Control-Request-Method": "POST"},
+            headers={
+                "Origin": "https://reader.home.feocco.com",
+                "Access-Control-Request-Method": "POST",
+            },
         )
         self.assertEqual(denied.status, 401)
         self.assertNotIn("Access-Control-Allow-Origin", denied.headers)
         self.assertEqual(allowed.status, 401)
-        self.assertEqual(allowed.headers["Access-Control-Allow-Origin"], "https://reader.home.feocco.com")
+        self.assertEqual(
+            allowed.headers["Access-Control-Allow-Origin"], "https://reader.home.feocco.com"
+        )
         self.assertEqual(preflight.status, 204)
         self.assertEqual(preflight.headers["Access-Control-Allow-Credentials"], "true")
 
@@ -397,7 +448,11 @@ class FeedbackApiTests(AioHTTPTestCase):
                 json=await request.json(),
                 headers={"Authorization": f"Bearer {TOKEN}"},
             ) as upstream:
-                return web.Response(status=upstream.status, body=await upstream.read(), content_type="application/json")
+                return web.Response(
+                    status=upstream.status,
+                    body=await upstream.read(),
+                    content_type="application/json",
+                )
 
         proxy_app = web.Application()
         proxy_app.router.add_post("/v1/feedback", proxy)
@@ -407,7 +462,7 @@ class FeedbackApiTests(AioHTTPTestCase):
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
-        port = site._server.sockets[0].getsockname()[1]
+        port = runner.addresses[0][1]
         proxy_app["broker"] = str(self.client.make_url("")).rstrip("/")
         import aiohttp
 
@@ -480,7 +535,6 @@ class FeedbackEnvTests(unittest.TestCase):
 class RecorderFeedbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_mobile_event_uses_the_same_reply_path(self):
         from aiohttp.test_utils import TestClient, TestServer
-
         from homelab.action_recorder import NotificationActionRecorder
         from homelab.home_assistant import HomeAssistantConfig
         from homelab.server import LEDGER_KEY, _capture_recorded_reply
@@ -497,7 +551,7 @@ class RecorderFeedbackTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as tmp:
             app = create_app(
                 build_config(Path(tmp)),
-                ha_client=FakeHomeAssistant(),
+                ha_client=cast(HomeAssistantClient, FakeHomeAssistant()),
                 feedback_poster=poster,
                 feedback_sleep=sleep,
             )
@@ -507,7 +561,9 @@ class RecorderFeedbackTests(unittest.IsolatedAsyncioTestCase):
 
             recorder = NotificationActionRecorder(
                 app[LEDGER_KEY],
-                HomeAssistantConfig(ha_url="https://ha.example.test", ha_long_lived_token="ha-token-value-long"),
+                HomeAssistantConfig(
+                    ha_url="https://ha.example.test", ha_long_lived_token="ha-token-value-long"
+                ),
                 on_recorded=on_recorded,
             )
             client = TestClient(TestServer(app))

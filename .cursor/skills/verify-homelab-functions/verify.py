@@ -16,7 +16,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -154,7 +154,11 @@ def require_verify_stub(payload: Any, *, what: str) -> None:
     if not isinstance(payload, dict) or payload.get("schema") != "homelab-service-catalog.v1":
         raise CheckFailure(f"{what} catalog payload mismatch")
     services = payload.get("services")
-    if not isinstance(services, list) or not services or services[0].get("service") != "verify-stub":
+    if (
+        not isinstance(services, list)
+        or not services
+        or services[0].get("service") != "verify-stub"
+    ):
         raise CheckFailure(f"{what} did not return the disposable verify-stub service")
 
 
@@ -290,7 +294,9 @@ def ha_app(session: Session) -> web.Application:
             payload = json.loads(message.data)
             if payload.get("type") == "auth":
                 token = payload.get("access_token")
-                if not isinstance(token, str) or not secrets.compare_digest(token, session.ha_token):
+                if not isinstance(token, str) or not secrets.compare_digest(
+                    token, session.ha_token
+                ):
                     await ws.send_json({"type": "auth_invalid", "message": "invalid"})
                     break
                 await ws.send_json({"type": "auth_ok", "ha_version": "2024.1.0"})
@@ -428,7 +434,7 @@ async def terminate_process(proc: asyncio.subprocess.Process) -> None:
     try:
         await asyncio.wait_for(proc.wait(), timeout=5)
         return
-    except asyncio.TimeoutError:
+    except TimeoutError:
         pass
     try:
         os.killpg(proc.pid, signal.SIGKILL)
@@ -585,7 +591,7 @@ async def mcp_rpc(
     await proc.stdin.drain()
     try:
         line = await asyncio.wait_for(proc.stdout.readline(), timeout=MCP_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise CheckFailure("timed out waiting for MCP stdout") from exc
     if not line:
         raise CheckFailure("MCP stdout closed")
@@ -702,7 +708,7 @@ async def drive_mcp_stdio(session: Session) -> None:
 
 
 async def drive_pebble_relay(session: Session) -> None:
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     event_id = f"verify-{session.run_id}"
     body = {
         "event_id": event_id,
@@ -846,9 +852,7 @@ async def async_main(session: Session) -> int:
                     session.emit(f"check {check.name} PASS")
                 except CheckFailure as exc:
                     session.failed.append(check.name)
-                    session.emit(
-                        f"check {check.name} FAIL {exc} expected={check.expected}"
-                    )
+                    session.emit(f"check {check.name} FAIL {exc} expected={check.expected}")
                     if check.name == "mcp-stdio":
                         emit_stderr_tail(session, "mcp", session.mcp_stderr_path)
         except asyncio.CancelledError:
@@ -884,7 +888,7 @@ def main() -> int:
     if not (REPO_ROOT / ".venv" / "bin" / "python").exists():
         sys.stderr.write("missing .venv. Run python3 -m venv .venv and install .[test].\n")
         return 2
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
+    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(4)
     scratch = Path(tempfile.mkdtemp(prefix=f"verify-homelab-functions-{run_id}-"))
     session = Session(
         run_id=run_id,
