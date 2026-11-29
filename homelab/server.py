@@ -803,12 +803,15 @@ CATCHUP_SWEEPER_TASK_KEY = web.AppKey("catchup_sweeper_task", asyncio.Task[None]
 
 
 async def start_catchup_sweeper(app: web.Application) -> None:
-    store = app[CATCHUP_KEY].store
+    catchup = app[CATCHUP_KEY]
 
     async def sweep_forever() -> None:
         while True:
             try:
-                removed = await asyncio.to_thread(store.sweep_expired)
+                sweep = asyncio.ensure_future(asyncio.to_thread(catchup.store.sweep_expired))
+                catchup.sweeps.add(sweep)
+                sweep.add_done_callback(catchup.sweeps.discard)
+                removed = await asyncio.shield(sweep)
                 if removed:
                     LOGGER.info("catch-up sweeper removed=%s", removed)
             except Exception:
@@ -827,6 +830,7 @@ async def stop_catchup_sweeper(app: web.Application) -> None:
         await task
     except asyncio.CancelledError:
         pass
+    await asyncio.gather(*app[CATCHUP_KEY].sweeps, return_exceptions=True)
 
 
 def _register_http_only_routes(app: web.Application) -> None:
@@ -859,6 +863,7 @@ async def stop_action_recorder(app: web.Application) -> None:
         await task
     except asyncio.CancelledError:
         pass
+    await asyncio.gather(*app[CATCHUP_KEY].sweeps, return_exceptions=True)
 
 
 async def relay_pebble(request: web.Request) -> web.Response:
@@ -900,6 +905,9 @@ class Catchup:
         self.store = store
         self.speech = speech
         self.not_found = NotFoundLimiter()
+        # Cancelling a task does not stop its to_thread work, so shutdown waits
+        # for a sweep that is already running before the data dir goes away.
+        self.sweeps: set[asyncio.Future[int]] = set()
 
     async def deliver(self, *, test: bool = False, trigger: str = "api") -> dict[str, Any]:
         config = self.app[CONFIG_KEY]
