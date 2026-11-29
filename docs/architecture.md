@@ -237,12 +237,15 @@ Grok webhook chosen by press count. Both hold gestures post to this route.
 existing `pebble-ring-intake` destination. `double-click-hold` goes to the
 work webhook, `GROK_PEBBLE_WORK_WEBHOOK_URL` and
 `GROK_PEBBLE_WORK_WEBHOOK_KEY`. Those work variables have no default. If
-either is unset, the route returns 503 `work_webhook_not_configured`, logs
-that code, and does not call the personal webhook. Any other trigger,
+either is unset, the route keeps the archived delivery, returns 200
+`accepted` with code `work_webhook_not_configured`, logs that code, and
+does not call the personal webhook. Any other trigger,
 including `test-event`, is 400 `unknown_press_count` and is not forwarded.
 The ring posts `multipart/form-data` for each hold gesture. When a recording
-has no transcription, the server transcribes it with xAI and still forwards
-only JSON. The event id is stored in SQLite and dedupes across a restart.
+has no transcription, the server transcribes it with xAI and forwards
+only JSON if the transcript is non-empty. An empty transcript is 200
+`accepted` with code `empty_transcript` and is not forwarded. The event id
+is stored in SQLite and dedupes across a restart.
 Only allowlisted Pebble fields and the `ring_id` leave the host, timestamps
 must be within five minutes of the server clock, and duplicate detection
 happens before an attached audio file is persisted.
