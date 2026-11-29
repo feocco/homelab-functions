@@ -275,7 +275,16 @@ class PebbleArchiveRelayTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         await self.start(grok_pebble_work_webhook_url="", grok_pebble_work_webhook_key="")
         response = await self.post(trigger="double-click-hold", transcription="synthetic words")
-        self.assertEqual(response.status, 503)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(
+            await response.json(),
+            {
+                "status": "accepted",
+                "event_id": "d-1",
+                "duplicate": False,
+                "code": "work_webhook_not_configured",
+            },
+        )
         (clip,) = self.clips()
         self.assertEqual(clip.read_bytes(), CLIP)
         self.assertEqual(self.forwarder.calls, [])

@@ -71,6 +71,7 @@ class HomelabFunctionsClient:
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
         feedback: bool = True,
+        approval: bool | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Joe."""
 
@@ -84,6 +85,7 @@ class HomelabFunctionsClient:
                 "url": url,
                 "buttons": buttons,
                 "feedback": feedback,
+                "approval": approval,
             },
         )
 
@@ -97,6 +99,7 @@ class HomelabFunctionsClient:
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
         feedback: bool = True,
+        approval: bool | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Jess."""
 
@@ -110,6 +113,7 @@ class HomelabFunctionsClient:
                 "url": url,
                 "buttons": buttons,
                 "feedback": feedback,
+                "approval": approval,
             },
         )
 
@@ -280,6 +284,28 @@ class HomelabFunctionsClient:
 
         return self.call("get_workflow_report", {"report_id": report_id})
 
+
+    def post_pr_review(
+        self,
+        repo: str,
+        pr: int,
+        commit_sha: str,
+        body: str,
+        comments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Post a COMMENT pull request review as the configured GitHub App."""
+
+        return self.call(
+            "post_pr_review",
+            {
+                "repo": repo,
+                "pr": pr,
+                "commit_sha": commit_sha,
+                "body": body,
+                "comments": comments,
+            },
+        )
+
     def post_status_update(
         self,
         text: str,
@@ -301,6 +327,7 @@ class HomelabFunctionsClient:
         return self.call("send_catchup", {"test": test})
 
     def call(self, operation_id: str, arguments: Mapping[str, Any] | None = None) -> Any:
+
         """Call one registry operation by id.
 
         Named methods are the usual API. This entry point is for callers that
@@ -438,6 +465,7 @@ def notify_joe(
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
     feedback: bool = True,
+    approval: bool | None = None,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -452,6 +480,7 @@ def notify_joe(
         url=url,
         buttons=buttons,
         feedback=feedback,
+        approval=approval,
     )
 
 
@@ -464,6 +493,7 @@ def notify_jess(
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
     feedback: bool = True,
+    approval: bool | None = None,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -478,6 +508,7 @@ def notify_jess(
         url=url,
         buttons=buttons,
         feedback=feedback,
+        approval=approval,
     )
 
 
@@ -683,7 +714,31 @@ def get_workflow_report(
     return HomelabFunctionsClient(service_url, token, timeout).get_workflow_report(report_id)
 
 
+
+def post_pr_review(
+    repo: str,
+    pr: int,
+    commit_sha: str,
+    body: str,
+    comments: list[dict[str, Any]] | None = None,
+    *,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Post a COMMENT pull request review as the configured GitHub App."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).post_pr_review(
+        repo,
+        pr,
+        commit_sha,
+        body,
+        comments=comments,
+    )
+
+
 def _parse_error_payload(body: str) -> dict[str, str]:
+
     try:
         payload = json.loads(body)
     except json.JSONDecodeError:

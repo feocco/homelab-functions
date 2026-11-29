@@ -1,8 +1,10 @@
 # homelab-functions architecture
 
 This document explains how `homelab-functions` is put together and why. For
-task-oriented steps, see the [README](../README.md). For the full operation
-reference, open `GET /docs` on a running server.
+the live operation reference, recipes, and environment variables, open
+[the docs page](https://homelab-functions.home.feocco.com/docs#overview)
+or `GET /docs` on a local server. For how to run the server and the test
+commands, see the [README](../README.md).
 
 ## Named actions, not a proxy
 
@@ -51,6 +53,7 @@ parity tests check that this table matches it exactly.
 | `@Rosie` (Grok Bot) | `notify_joe`, `notify_jess` (only after Joe confirmation), `list_notifications` (short-lived reply checks) | `rosie` | `rosie-date-night-*`, `rosie-reminder-*` | `ROSIE_` |
 | `homelab-sre-agent` | `notify_joe`, `record_notification_action`, `list_notifications` | `homelab-sre` | `sre-incident-<id>` | `SRE_APPROVE`, `SRE_IGNORE` |
 | Household/runtime workflows: `cat-food-monitor`, `laundry-monitor`, `plant-monitor`, `bedtime`, `mealie-planner` | `notify_joe`, `notify_jess`, `record_workflow_report`, `workflow_report_button("<workflow-slug>")` | — | — | `WORKFLOW_REPORT` |
+| `Second Eye` (Grok Bot) | `post_pr_review` | — | — | — |
 | `smoke-signal` & runtime checkers | `get_service_catalog`, `get_smoke_signal_targets` | — | — | — |
 
 Groups, tags, and action prefixes are conventions for the shared notification
@@ -71,7 +74,9 @@ shared:
 ## Notification flow
 
 1. A caller sends `notify_joe` or `notify_jess` with a title, message, and
-   optional tag, group, URL, and up to three buttons.
+   optional tag, group, URL, and up to three buttons. `approval: true` plus
+   `url` requests the sticky Approve, Open, and Reply shape instead of
+   caller-supplied buttons.
 2. The server validates the payload, calls the configured Home Assistant
    notify service over WebSocket, and records the notification in the shared
    SQLite ledger.
@@ -86,7 +91,15 @@ shared:
    action is `NOTIFICATION_FEEDBACK::<notification id>`. Companion
    notifications have three action slots, so a caller can pass two other
    buttons while feedback is on.
-7. A reply with text becomes a `kind=notification` feedback row linked to
+7. An approval notification is sent with `sticky: true` and a stable tag
+   (the caller's `tag`, or `hf-approval-<id>` when omitted). Its actions are
+   Approve (`NOTIFICATION_APPROVE::<notification id>`, no text input), Open
+   (a URI action for `url`), and Reply. Tapping Open or the body does not
+   dismiss it. An Approve tap is stored as feedback text `approve` with
+   `who` set to `<recipient>/device`, using the same idempotent reply key as
+   a typed `approve`, and the broker replaces the notification by tag with
+   "Approved ✓".
+8. A reply with text becomes a `kind=notification` feedback row linked to
    that notification id. `list_notifications` returns the feedback, its
    webhook delivery, and later triage actions with the notification.
 
@@ -182,6 +195,24 @@ and `get_smoke_signal_targets` check the bearer token and return the files
 unchanged. Runtime checkers get a cacheable view of the homelab without
 cloning `homelab-config`.
 
+
+## Pull request reviews
+
+`post_pr_review` posts one GitHub pull request review as a GitHub App, not as
+Joe. The server reads `SECOND_EYE_APP_ID`, `SECOND_EYE_APP_PRIVATE_KEY`, and
+`SECOND_EYE_REPO_ALLOWLIST` from the process environment. It mints a short-lived
+app JWT, exchanges it for an installation token scoped to that repository, and
+submits a review whose event is always `COMMENT`. A request that includes
+`APPROVE` or `REQUEST_CHANGES` is ignored; those events are not accepted
+fields. Repositories outside the allowlist are rejected. Pull requests whose
+author login ends in `[bot]` are rejected as a backstop. Missing app
+configuration returns 503 and no GitHub call is made. The private key and
+installation tokens are never logged.
+
+The GitHub App itself is installed later. This repository only adds the broker
+endpoint, the client method, and the MCP tool. Secrets are not declared in
+homelab-config in this change.
+
 ## Security model
 
 - Every protected `/v1` action requires `Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN`,
@@ -206,12 +237,15 @@ Grok webhook chosen by press count. Both hold gestures post to this route.
 existing `pebble-ring-intake` destination. `double-click-hold` goes to the
 work webhook, `GROK_PEBBLE_WORK_WEBHOOK_URL` and
 `GROK_PEBBLE_WORK_WEBHOOK_KEY`. Those work variables have no default. If
-either is unset, the route returns 503 `work_webhook_not_configured`, logs
-that code, and does not call the personal webhook. Any other trigger,
+either is unset, the route keeps the archived delivery, returns 200
+`accepted` with code `work_webhook_not_configured`, logs that code, and
+does not call the personal webhook. Any other trigger,
 including `test-event`, is 400 `unknown_press_count` and is not forwarded.
 The ring posts `multipart/form-data` for each hold gesture. When a recording
-has no transcription, the server transcribes it with xAI and still forwards
-only JSON. The event id is stored in SQLite and dedupes across a restart.
+has no transcription, the server transcribes it with xAI and forwards
+only JSON if the transcript is non-empty. An empty transcript is 200
+`accepted` with code `empty_transcript` and is not forwarded. The event id
+is stored in SQLite and dedupes across a restart.
 Only allowlisted Pebble fields and the `ring_id` leave the host, timestamps
 must be within five minutes of the server clock, and duplicate detection
 happens before an attached audio file is persisted.

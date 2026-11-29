@@ -21,6 +21,7 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -466,7 +467,7 @@ class PebbleLedger:
             ).fetchone()
             if row is None:
                 raise RuntimeError("event claim disappeared")
-            if row["status"] == "forwarded":
+            if row["status"] in {"forwarded", "accepted"}:
                 return "duplicate"
             return "in_progress"
 
@@ -474,6 +475,15 @@ class PebbleLedger:
         with self._transaction() as connection:
             connection.execute(
                 "UPDATE events SET status = 'forwarded', updated_at = ? WHERE event_id = ?",
+                (_utc_now(), event_id),
+            )
+
+    def mark_accepted(self, event_id: str) -> None:
+        """Mark the event done without forwarding, so retries are duplicates."""
+
+        with self._transaction() as connection:
+            connection.execute(
+                "UPDATE events SET status = 'accepted', updated_at = ? WHERE event_id = ?",
                 (_utc_now(), event_id),
             )
 
@@ -571,6 +581,7 @@ class XaiSpeechTranscriber:
         )
         timeout = ClientTimeout(total=self.timeout_seconds)
         headers = {"Authorization": f"{_BEARER_PREFIX}{self.api_key}"}
+        started = time.perf_counter()
         try:
             async with ClientSession(timeout=timeout) as session:
                 async with session.post(
@@ -580,19 +591,37 @@ class XaiSpeechTranscriber:
                     allow_redirects=False,
                 ) as response:
                     raw = await response.read()
+                    elapsed_ms = int((time.perf_counter() - started) * 1000)
                     if response.status != 200:
+                        LOGGER.warning(
+                            "pebble stt failed status=%s elapsed_ms=%s body_len=%s",
+                            response.status,
+                            elapsed_ms,
+                            len(raw),
+                        )
                         raise PebbleRequestError(
                             HTTPStatus.BAD_GATEWAY,
                             "transcription_failed",
                             "Speech-to-text request failed",
                         )
+        except PebbleRequestError:
+            raise
         except asyncio.TimeoutError as exc:
+            LOGGER.warning(
+                "pebble stt timeout elapsed_ms=%s",
+                int((time.perf_counter() - started) * 1000),
+            )
             raise PebbleRequestError(
                 HTTPStatus.GATEWAY_TIMEOUT,
                 "transcription_timeout",
                 "Timed out transcribing audio",
             ) from exc
         except ClientError as exc:
+            LOGGER.warning(
+                "pebble stt client_error type=%s elapsed_ms=%s",
+                type(exc).__name__,
+                int((time.perf_counter() - started) * 1000),
+            )
             raise PebbleRequestError(
                 HTTPStatus.BAD_GATEWAY,
                 "transcription_failed",
@@ -601,20 +630,27 @@ class XaiSpeechTranscriber:
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError as exc:
+            LOGGER.warning("pebble stt invalid_json elapsed_ms=%s body_len=%s", elapsed_ms, len(raw))
             raise PebbleRequestError(
                 HTTPStatus.BAD_GATEWAY,
                 "transcription_failed",
                 "Speech-to-text returned invalid JSON",
             ) from exc
         text = payload.get("text") if isinstance(payload, dict) else None
-        if not isinstance(text, str) or not text.strip():
+        if not isinstance(text, str):
+            LOGGER.warning("pebble stt invalid_payload elapsed_ms=%s", elapsed_ms)
             raise PebbleRequestError(
                 HTTPStatus.BAD_GATEWAY,
                 "transcription_failed",
-                "Speech-to-text returned an empty transcript",
+                "Speech-to-text returned invalid JSON",
             )
         duration = payload.get("duration") if isinstance(payload, dict) else None
         duration_seconds = float(duration) if isinstance(duration, (int, float)) else None
+        LOGGER.info(
+            "pebble stt status=200 elapsed_ms=%s text_empty=%s",
+            elapsed_ms,
+            not bool(text.strip()),
+        )
         return Transcript(text=text.strip(), duration_seconds=duration_seconds)
 
 
@@ -703,7 +739,6 @@ async def relay_event(
         )
     try:
         clip = _archive_clip(archive, ring_id, ring_id_source, event, audio, filename, content_type, fields, request.headers, now)
-        webhook_url, webhook_key = require_webhook(settings, route)
         transcript_text = event["transcript"]
         if needs_transcript:
             active = transcriber or XaiSpeechTranscriber(
@@ -716,6 +751,14 @@ async def relay_event(
             duration = transcribed.duration_seconds
             if clip is not None:
                 archive.set_transcript(clip, transcript_text, "xai-stt")
+            if not transcript_text:
+                return _accepted_result(ledger, event["event_id"], "empty_transcript")
+        try:
+            webhook_url, webhook_key = require_webhook(settings, route)
+        except PebbleRequestError as exc:
+            if exc.code == route.missing_code:
+                return _accepted_result(ledger, event["event_id"], exc.code)
+            raise
         personal = catchup is not None and route.destination == "personal"
         if personal and is_catchup_request(transcript_text or ""):
             delivered = await catchup.on_ring_request(ring_id=ring_id, event_id=event["event_id"])
@@ -745,6 +788,18 @@ async def relay_event(
         route.destination,
     )
     return {"status": "forwarded", "event_id": event["event_id"], "duplicate": False}
+
+
+def _accepted_result(ledger: PebbleLedger, event_id: str, code: str) -> dict[str, Any]:
+    """Record a kept event that will not be forwarded, and stop phone retries."""
+
+    ledger.mark_accepted(event_id)
+    LOGGER.info(
+        "pebble relay accepted event=%s code=%s",
+        event_log_id(event_id),
+        code,
+    )
+    return {"status": "accepted", "event_id": event_id, "duplicate": False, "code": code}
 
 
 def _archive_clip(

@@ -19,13 +19,8 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install test dependencies
-        run: |
-          python -m venv .venv
-          ./.venv/bin/python -m pip install -e ".[test]"
-
       - name: Run tests
-        run: ./.venv/bin/pytest -q
+        run: scripts/verify --job test
 
   lint:
     runs-on: ubuntu-latest
@@ -39,17 +34,5 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install lint dependencies
-        run: |
-          python -m venv .venv
-          # Pyright checks the tests, and those tests import pytest.
-          ./.venv/bin/python -m pip install -e ".[test,lint]"
-
-      - name: Ruff
-        run: ./.venv/bin/ruff check .
-
-      - name: Ruff format
-        run: ./.venv/bin/ruff format --check .
-
-      - name: Pyright
-        run: ./.venv/bin/pyright
+      - name: Ruff, ruff format and pyright
+        run: scripts/verify --job lint

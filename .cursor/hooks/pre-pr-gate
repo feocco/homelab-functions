@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""Pre-PR gate shared by feocco repos (eng-gates).
+
+Cursor project hook for beforeShellExecution and preToolUse. Before an agent
+runs `git push` or `gh pr create` in a repo, it runs that repo's
+`scripts/verify` on the committed tree and, for `gh pr create`, checks the PR
+body with `scripts/check-pr-evidence --body-file`. A failure denies the
+command (exit 2). Required CI checks stay the real gate; this hook only keeps
+red runs from reaching review.
+
+Usage:
+  pre-pr-gate                 hook mode, reads the hook payload on stdin
+  pre-pr-gate --pre-push      git pre-push mode, reads git's ref lines on stdin
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+VERSION = "1"
+VERIFY_TIMEOUT = 840
+FAIL_TTL = 600
+OUTPUT_TAIL = 60
+PR_TOOLS = re.compile(r"^(ManagePullRequest|CreatePullRequest|MCP:.*(create_pull_request|pull_request_create).*)$", re.I)
+LOOSE = re.compile(r"\bgit\b[^\n]*\bpush\b|\bgh\b[^\n]*\bpr\b[^\n]*\bcreate\b")
+SEPARATORS = {"&&", "||", ";", "|", "&", "|&", ";;", "(", ")", "{", "}"}
+WRAPPERS = {"sudo", "env", "command", "exec", "time", "nice", "nohup", "builtin"}
+SHELLS = {"bash", "sh", "zsh", "dash"}
+GIT_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+GH_OPTS_WITH_VALUE = {"-R", "--repo", "-H", "--head", "-B", "--base", "-t", "--title", "-b", "--body",
+                      "-F", "--body-file", "-a", "--assignee", "-l", "--label", "-m", "--milestone",
+                      "-p", "--project", "-r", "--reviewer", "-T", "--template", "--recover"}
+STRIP_ENV_PREFIXES = ("GITHUB_", "RUNNER_", "VERIFY_", "ACTIONS_")
+
+
+class Deny(Exception):
+    pass
+
+
+def cache_root() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return Path(base) / "eng-gates" / "pre-pr"
+
+
+def log_path() -> Path:
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return Path(base) / "eng-gates" / "pre-pr-gate.log"
+
+
+def log(record: dict) -> None:
+    try:
+        path = log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = dict(record, time=time.strftime("%Y-%m-%dT%H:%M:%S%z"), version=VERSION)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+def git(repo: Path, *args: str) -> str:
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Deny(f"git {' '.join(args)} failed in {repo}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def toplevel(path: Path) -> Path | None:
+    result = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+    return Path(result.stdout.strip()).resolve()
+
+
+def tokens(command: str) -> list[str]:
+    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|(){}")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def segments(command: str) -> list[list[str]]:
+    out: list[list[str]] = [[]]
+    for token in tokens(command):
+        if token in SEPARATORS or (token and set(token) <= set(";&|(){}")):
+            out.append([])
+        else:
+            out[-1].append(token)
+    return [seg for seg in out if seg]
+
+
+def strip_prefix(argv: list[str]) -> list[str]:
+    i = 0
+    while i < len(argv):
+        word = argv[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+            i += 1
+        elif os.path.basename(word) in WRAPPERS:
+            i += 1
+            while i < len(argv) and argv[i].startswith("-"):
+                i += 1
+        else:
+            break
+    return argv[i:]
+
+
+def parse_git(argv: list[str], cwd: Path) -> dict | None:
+    i = 1
+    while i < len(argv):
+        word = argv[i]
+        if word in GIT_OPTS_WITH_VALUE:
+            if word == "-C" and i + 1 < len(argv):
+                cwd = (cwd / os.path.expanduser(argv[i + 1])).resolve()
+            i += 2
+        elif word.startswith("--git-dir=") or word.startswith("--work-tree="):
+            i += 1
+        elif word.startswith("-"):
+            i += 1
+        else:
+            break
+    if i >= len(argv) or argv[i] != "push":
+        return None
+    return {"kind": "push", "args": argv[i + 1:], "cwd": cwd}
+
+
+def parse_gh(argv: list[str], cwd: Path) -> dict | None:
+    i = 1
+    while i < len(argv) and argv[i].startswith("-"):
+        i += 2 if argv[i] in ("-R", "--repo") else 1
+    if argv[i:i + 2] != ["pr", "create"]:
+        return None
+    return {"kind": "pr-create", "args": argv[i + 2:], "cwd": cwd}
+
+
+def actions(command: str, cwd: Path, depth: int = 0) -> list[dict]:
+    found: list[dict] = []
+    for seg in segments(command):
+        argv = strip_prefix(seg)
+        if not argv:
+            continue
+        name = os.path.basename(argv[0])
+        if name == "cd":
+            target = argv[1] if len(argv) > 1 else os.path.expanduser("~")
+            cwd = (cwd / os.path.expanduser(target)).resolve()
+        elif name == "git":
+            action = parse_git(argv, cwd)
+            if action:
+                found.append(action)
+        elif name == "gh":
+            action = parse_gh(argv, cwd)
+            if action:
+                found.append(action)
+        elif name in SHELLS and "-c" in argv and depth < 3:
+            index = argv.index("-c")
+            if index + 1 < len(argv):
+                found.extend(actions(argv[index + 1], cwd, depth + 1))
+        elif name == "eval" and depth < 3:
+            found.extend(actions(" ".join(argv[1:]), cwd, depth + 1))
+    return found
+
+
+def option_value(args: list[str], names: tuple[str, ...]) -> str | None:
+    value = None
+    for i, word in enumerate(args):
+        for name in names:
+            if word == name and i + 1 < len(args):
+                value = args[i + 1]
+            elif name.startswith("--") and word.startswith(name + "="):
+                value = word.split("=", 1)[1]
+    return value
+
+
+def check_push_target(action: dict, repo: Path) -> None:
+    args = action["args"]
+    flags = [a for a in args if a.startswith("-")]
+    if any(f in ("-n", "--dry-run") for f in flags):
+        action["skip"] = "dry run"
+        return
+    if any(f in ("-d", "--delete") for f in flags):
+        action["skip"] = "branch delete"
+        return
+    if any(f in ("--all", "--mirror", "--tags") for f in flags):
+        raise Deny("push one branch at a time so the hook can verify what is pushed (no --all, --mirror or --tags)")
+    positional: list[str] = []
+    skip_next = False
+    for word in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if word in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+            skip_next = True
+            continue
+        if word.startswith("-"):
+            continue
+        positional.append(word)
+    refspecs = positional[1:]
+    if refspecs and all(spec.lstrip("+").startswith(":") for spec in refspecs):
+        action["skip"] = "branch delete"
+        return
+    head = git(repo, "rev-parse", "HEAD")
+    for spec in refspecs:
+        source = spec.lstrip("+").split(":", 1)[0]
+        if not source or source == "HEAD":
+            continue
+        result = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", source + "^{commit}"],
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            continue
+        if result.stdout.strip() != head:
+            raise Deny(f"'{source}' is not the checked-out commit. Check out the branch you push so the hook verifies it.")
+
+
+def body_file_for(action: dict, scratch: Path) -> Path:
+    args = action["args"]
+    if "--web" in args or "-w" in args:
+        raise Deny("gh pr create --web skips the body check. Write the body to a file and pass --body-file.")
+    body_file = option_value(args, ("-F", "--body-file"))
+    if body_file == "-":
+        raise Deny("gh pr create --body-file - reads stdin, which the hook cannot see. Pass a file path.")
+    if body_file:
+        path = Path(os.path.expanduser(body_file))
+        path = path if path.is_absolute() else action["cwd"] / path
+        if not path.is_file():
+            raise Deny(f"PR body file not found: {path}")
+        return path
+    body = option_value(args, ("-b", "--body"))
+    if body is not None:
+        path = scratch / "body.md"
+        path.write_text(body, encoding="utf-8")
+        return path
+    raise Deny("gh pr create needs the PR body up front. Fill in the PR template and pass --body-file <file>.")
+
+
+def check_head_flag(action: dict, repo: Path) -> None:
+    head = option_value(action["args"], ("-H", "--head"))
+    if not head:
+        return
+    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if head.split(":")[-1] != branch:
+        raise Deny(f"--head {head} is not the checked-out branch {branch}. Check it out so the hook verifies it.")
+
+
+def evidence(repo: Path, body: Path) -> None:
+    checker = repo / "scripts" / "check-pr-evidence"
+    if not checker.is_file():
+        raise Deny("scripts/check-pr-evidence is missing. Sync it from feocco/eng-gates.")
+    result = subprocess.run([sys.executable, str(checker), "--body-file", str(body)],
+                            cwd=str(repo), capture_output=True, text=True, env=clean_env())
+    if result.returncode != 0:
+        raise Deny("PR body failed scripts/check-pr-evidence:\n" + tail(result.stdout + result.stderr))
+
+
+def clean_env() -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(STRIP_ENV_PREFIXES) and k != "CI"}
+    env["ENG_GATES_PRE_PR"] = "1"
+    return env
+
+
+def tail(text: str) -> str:
+    lines = text.strip().splitlines()
+    return "\n".join(lines[-OUTPUT_TAIL:])
+
+
+def require_clean(repo: Path) -> None:
+    status = git(repo, "status", "--porcelain", "--untracked-files=all")
+    if status:
+        raise Deny("The working tree has uncommitted or untracked files. Commit or stash them; "
+                   "the hook verifies the committed tree only.\n" + tail(status))
+
+
+def verify(repo: Path) -> str:
+    script = repo / "scripts" / "verify"
+    if not script.is_file() or not os.access(script, os.X_OK):
+        raise Deny("scripts/verify is missing or not executable. Every repo with this hook owns one "
+                   "(contract: exits nonzero on failure, supports --job).")
+    require_clean(repo)
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
+    root = cache_root()
+    root.mkdir(parents=True, exist_ok=True)
+    passed = root / f"{tree}.pass"
+    failed = root / f"{tree}.fail"
+    with (root / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if passed.is_file():
+            return f"cache hit {tree}"
+        if failed.is_file() and time.time() - failed.stat().st_mtime < FAIL_TTL:
+            raise Deny(f"scripts/verify failed on tree {tree} (cached for {FAIL_TTL}s):\n" + failed.read_text())
+        try:
+            result = subprocess.run([str(script)], cwd=str(repo), capture_output=True, text=True,
+                                    env=clean_env(), timeout=VERIFY_TIMEOUT, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise Deny(f"scripts/verify timed out after {VERIFY_TIMEOUT}s on tree {tree}")
+        output = tail(result.stdout + result.stderr)
+        if result.returncode != 0:
+            failed.write_text(output + "\n")
+            raise Deny(f"scripts/verify failed (exit {result.returncode}) on tree {tree}:\n{output}")
+        if git(repo, "rev-parse", "HEAD^{tree}") != tree:
+            raise Deny("HEAD moved while scripts/verify ran; retry.")
+        require_clean(repo)
+        passed.write_text(json.dumps({"tree": tree, "repo": str(repo)}) + "\n")
+        if failed.exists():
+            failed.unlink()
+        return f"verified {tree}"
+
+
+def gate(action: dict, project: Path | None) -> str:
+    repo = toplevel(action["cwd"])
+    if repo is None:
+        return "not a git repo"
+    hooked = (repo / ".cursor" / "hooks" / "pre-pr-gate").is_file()
+    if not hooked and repo != project:
+        return f"{repo} does not carry the pre-PR hook"
+    with tempfile.TemporaryDirectory() as scratch:
+        if action["kind"] == "push":
+            check_push_target(action, repo)
+            if action.get("skip"):
+                return action["skip"]
+        elif action["kind"] == "pr-create":
+            check_head_flag(action, repo)
+            evidence(repo, body_file_for(action, Path(scratch)))
+        elif action["kind"] == "pr-tool" and action.get("body") is not None:
+            path = Path(scratch) / "body.md"
+            path.write_text(action["body"], encoding="utf-8")
+            evidence(repo, path)
+        return verify(repo)
+
+
+def payload_actions(payload: dict, project: Path | None) -> tuple[str, list[dict]]:
+    event = str(payload.get("hook_event_name") or "")
+    base = Path(payload.get("cwd") or (project or os.getcwd()))
+    tool = str(payload.get("tool_name") or "")
+    command = payload.get("command")
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, str):
+        try:
+            tool_input = json.loads(tool_input)
+        except ValueError:
+            tool_input = {}
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    if tool and tool != "Shell":
+        if PR_TOOLS.match(tool):
+            kind = str(tool_input.get("action") or tool_input.get("operation") or "create").lower()
+            if "create" not in kind and "open" not in kind:
+                return event or "preToolUse", []
+            body = tool_input.get("body")
+            return event or "preToolUse", [{"kind": "pr-tool", "cwd": project or base,
+                                            "body": body if isinstance(body, str) else None,
+                                            "tool": tool, "keys": sorted(tool_input)}]
+        return event or "preToolUse", []
+    if not isinstance(command, str):
+        command = tool_input.get("command")
+        base = Path(tool_input.get("working_directory") or base)
+    if not isinstance(command, str) or not command.strip():
+        return event, []
+    try:
+        found = actions(command, base.resolve())
+    except ValueError:
+        if LOOSE.search(command):
+            raise Deny("Could not parse a command that looks like git push or gh pr create. Simplify the quoting.")
+        found = []
+    return event or ("beforeShellExecution" if payload.get("command") else "preToolUse"), found
+
+
+def respond(permission: str, message: str = "") -> int:
+    out = {"permission": permission}
+    if message:
+        out["user_message"] = message.splitlines()[0][:300]
+        out["agent_message"] = "pre-PR gate (eng-gates): " + message
+    print(json.dumps(out))
+    if permission == "deny":
+        print("pre-PR gate denied: " + message, file=sys.stderr)
+        return 2
+    return 0
+
+
+def hook_main(raw: str) -> int:
+    project_env = os.environ.get("CURSOR_PROJECT_DIR") or os.environ.get("CLAUDE_PROJECT_DIR")
+    project = toplevel(Path(project_env)) if project_env else None
+    try:
+        payload = json.loads(raw or "{}")
+    except ValueError:
+        log({"decision": "deny", "reason": "unparseable payload"})
+        return respond("deny", "Hook payload was not JSON.")
+    event = ""
+    try:
+        event, found = payload_actions(payload, project)
+        notes = []
+        for action in found:
+            notes.append(f"{action['kind']}: {gate(action, project)}")
+            log({"event": event, "decision": "allow", "action": action["kind"], "note": notes[-1],
+                 "tool": action.get("tool"), "keys": action.get("keys")})
+        if not found:
+            return respond("allow")
+        return respond("allow", "; ".join(notes))
+    except Deny as denial:
+        log({"event": event, "decision": "deny", "reason": str(denial).splitlines()[0]})
+        return respond("deny", str(denial))
+
+
+def pre_push_main() -> int:
+    repo = toplevel(Path.cwd())
+    if repo is None:
+        print("pre-push: not inside a git repo", file=sys.stderr)
+        return 1
+    pushed = []
+    for line in sys.stdin.read().splitlines():
+        parts = line.split()
+        if len(parts) == 4 and set(parts[1]) != {"0"}:
+            pushed.append(parts[1])
+    if not pushed:
+        return 0
+    try:
+        head = git(repo, "rev-parse", "HEAD")
+        for sha in pushed:
+            if sha != head:
+                raise Deny(f"pushing {sha[:12]}, which is not the checked-out commit {head[:12]}. "
+                           "Check out the branch you push so the hook verifies it.")
+        note = verify(repo)
+    except Deny as denial:
+        log({"event": "pre-push", "decision": "deny", "reason": str(denial).splitlines()[0]})
+        print("pre-push (eng-gates): " + str(denial), file=sys.stderr)
+        return 1
+    log({"event": "pre-push", "decision": "allow", "note": note})
+    print(f"pre-push (eng-gates): {note}", file=sys.stderr)
+    return 0
+
+
+def main() -> int:
+    if sys.argv[1:] == ["--pre-push"]:
+        return pre_push_main()
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if sys.argv[1:]:
+        print(__doc__, file=sys.stderr)
+        return 2
+    raw = sys.stdin.read()
+    try:
+        return hook_main(raw)
+    except Exception as error:
+        risky = bool(LOOSE.search(raw)) or bool(re.search(r"PullRequest|pull_request", raw))
+        log({"decision": "deny" if risky else "allow", "reason": f"hook crashed: {error!r}"})
+        if risky:
+            return respond("deny", f"pre-PR hook crashed on a push or PR command: {error!r}")
+        return respond("allow")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

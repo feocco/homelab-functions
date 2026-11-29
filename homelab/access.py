@@ -21,6 +21,19 @@ _FEEDBACK_ACTION: dict[str, Any] = {
     "type": "string",
     "enum": ["triaged", "pr_opened", "deployed", "declined"],
 }
+_REVIEW_COMMENTS: dict[str, Any] = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "required": ["path", "line", "body"],
+        "properties": {
+            "path": {"type": "string"},
+            "line": {"type": "integer"},
+            "side": {"type": "string", "enum": ["LEFT", "RIGHT"]},
+            "body": {"type": "string"},
+        },
+    },
+}
 _BUTTONS: dict[str, Any] = {
     "type": "array",
     "maxItems": 3,
@@ -307,7 +320,8 @@ ACCESS_VECTOR = AccessVector(
             summary="Send a mobile notification to Joe",
             description=(
                 "Send a mobile notification through the configured Home Assistant service for Joe. "
-                "A Reply text input is included unless feedback is false."
+                "A Reply text input is included unless feedback is false. "
+                "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
             ),
             domain="Notifications",
             parameters=(
@@ -318,6 +332,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("url", "body", _STRING),
                 _param("buttons", "body", _BUTTONS),
                 _param("feedback", "body", _BOOLEAN, default=True),
+                _param("approval", "body", _BOOLEAN),
             ),
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),
@@ -333,7 +348,8 @@ ACCESS_VECTOR = AccessVector(
             summary="Send a mobile notification to Jess",
             description=(
                 "Send a mobile notification through the configured Home Assistant service for Jess. "
-                "A Reply text input is included unless feedback is false."
+                "A Reply text input is included unless feedback is false. "
+                "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
             ),
             domain="Notifications",
             parameters=(
@@ -344,6 +360,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("url", "body", _STRING),
                 _param("buttons", "body", _BUTTONS),
                 _param("feedback", "body", _BOOLEAN, default=True),
+                _param("approval", "body", _BOOLEAN),
             ),
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),
@@ -519,6 +536,36 @@ ACCESS_VECTOR = AccessVector(
                 AccessError("400", "Invalid report id"),
                 AccessError("404", "Report not found"),
             ),
+        ),
+        AccessOperation(
+            operation_id="post_pr_review",
+            method="POST",
+            path="/v1/github/pr-review",
+            summary="Post a COMMENT pull request review as the GitHub App",
+            description=(
+                "Mint a GitHub App installation token on the server and post one pull request "
+                "review. The review event is always COMMENT. The request cannot approve or "
+                "request changes. Repositories must be on the configured allowlist. Pull "
+                "requests authored by a login ending in [bot] are rejected. Returns 503 when "
+                "the GitHub App is not configured."
+            ),
+            domain="Pull request reviews",
+            parameters=(
+                _param("repo", "body", _STRING, required=True),
+                _param("pr", "body", _INTEGER, required=True),
+                _param("commit_sha", "body", _STRING, required=True),
+                _param("body", "body", _STRING, required=True),
+                _param("comments", "body", _REVIEW_COMMENTS),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("403", "Repository is not on the allowlist"),
+                AccessError("409", "Pull request is authored by a bot"),
+                AccessError("502", "GitHub rejected the review request"),
+                AccessError("503", "GitHub App is not configured"),
+                AccessError("504", "Timed out calling GitHub"),
+            ),
+            body_component="PullRequestReviewRequest",
         ),
         AccessOperation(
             operation_id="post_status_update",
@@ -697,8 +744,10 @@ HTTP_ONLY_OPERATIONS: tuple[HttpOnlyOperation, ...] = (
             "to the Grok webhook for that press count. single-click-hold uses "
             "GROK_PEBBLE_WEBHOOK_URL and GROK_PEBBLE_WEBHOOK_KEY. double-click-hold uses "
             "GROK_PEBBLE_WORK_WEBHOOK_URL and GROK_PEBBLE_WORK_WEBHOOK_KEY, which have no "
-            "default. Any other gesture is rejected. A missing work webhook returns 503 "
-            "work_webhook_not_configured and is not sent to the personal webhook. Only "
+            "default. Any other gesture is rejected. A missing work webhook returns 200 "
+            "accepted with code work_webhook_not_configured and is not sent to the "
+            "personal webhook. An empty speech-to-text result returns 200 accepted with "
+            "code empty_transcript and is not forwarded. Only "
             "allowlisted fields and the ring_id are forwarded. Raw audio is archived "
             "permanently on this host, keyed by the ring whose token signed the request. "
             "Event timestamps must be within five minutes of the server clock, and the "

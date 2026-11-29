@@ -36,23 +36,38 @@ from .catchup import (
 )
 from .docs_page import DOCS_HEADERS, service_docs_html
 from .feedback import (
+    APPROVE_TEXT,
     FEEDBACK_WEBHOOK_KEY_ENV,
     FEEDBACK_WEBHOOK_URL_ENV,
     FeedbackRejected,
-    apply_feedback_button,
+    apply_notification_actions,
     attempt_timeout,
     caller_button_limit,
     deliver_feedback,
+    device_who,
     feedback_action_from_payload,
     feedback_fields_from_payload,
+    is_approve_action,
     is_feedback_action,
     notification_feedback_fields,
     notification_id_from_action,
+    open_button,
     origin_allowed,
     post_feedback_webhook,
     widget_javascript,
 )
 from .feedback_ledger import FeedbackLedger
+from .github_pr_review import (
+    ALLOWLIST_ENV,
+    APP_ID_ENV,
+    PRIVATE_KEY_ENV,
+    GitHubAPIError,
+    GitHubAppReviewer,
+    PullRequestReviewPoster,
+    ReviewRejected,
+    normalize_private_key,
+    validate_pr_review_payload,
+)
 from .home_assistant import HomeAssistantConfig
 from .notification_ledger import NotificationLedger
 from .pebble_archive import PebbleAudioArchive
@@ -129,6 +144,9 @@ class Config:
     xai_stt_model: str = DEFAULT_STT_MODEL
     pebble_ledger_path: str = "/app/data/pebble-events.sqlite3"
     pebble_audio_dir: str = "/app/data/pebble-audio"
+    second_eye_app_id: str = ""
+    second_eye_app_private_key: str = ""
+    second_eye_repo_allowlist: str = ""
     catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
     catchup_voice_id: str = "eve"
     proxy_secret: str = ""
@@ -189,6 +207,9 @@ class Config:
                 "/app/data/pebble-events.sqlite3",
             ),
             pebble_audio_dir=os.environ.get("PEBBLE_AUDIO_DIR", "/app/data/pebble-audio"),
+            second_eye_app_id=os.environ.get(APP_ID_ENV, "").strip(),
+            second_eye_app_private_key=normalize_private_key(os.environ.get(PRIVATE_KEY_ENV, "")),
+            second_eye_repo_allowlist=os.environ.get(ALLOWLIST_ENV, "").strip(),
             catchup_public_base_url=os.environ.get(
                 "CATCHUP_PUBLIC_BASE_URL", "https://homelab-functions.home.feocco.com"
             ).rstrip("/"),
@@ -329,6 +350,11 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
                 raise ValidationError(f"{field} must be a non-empty string", field=field)
             validated[field] = value.strip()
 
+    approval = payload.get("approval", False)
+    if not isinstance(approval, bool):
+        raise ValidationError("approval must be a boolean", field="approval")
+    validated["approval"] = approval
+
     explicit_feedback = "feedback" in payload
     feedback = payload.get("feedback", True)
     if not isinstance(feedback, bool):
@@ -339,7 +365,22 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
     if buttons is not None:
         normalized_buttons = validate_buttons(buttons)
         validated["buttons"] = normalized_buttons
-    if not explicit_feedback and len(normalized_buttons) > caller_button_limit(True, normalized_buttons):
+    if approval:
+        if "url" not in validated:
+            raise ValidationError("approval requires url", field="url")
+        if normalized_buttons:
+            raise ValidationError(
+                "approval uses all 3 Home Assistant action slots "
+                "(Approve, Open, Reply); do not pass buttons",
+                field="buttons",
+            )
+        if explicit_feedback and not feedback:
+            raise ValidationError(
+                "approval keeps the Reply action; do not set feedback to false",
+                field="feedback",
+            )
+        feedback = True
+    elif not explicit_feedback and len(normalized_buttons) > caller_button_limit(True, normalized_buttons):
         # Existing callers that already use all three action slots keep
         # working unchanged; they just do not get the default Reply action.
         feedback = False
@@ -438,6 +479,10 @@ def build_service_data(notification: dict[str, Any]) -> dict[str, Any]:
     if url:
         data["url"] = url
         data["clickAction"] = url
+
+    if notification.get("approval"):
+        # sticky keeps Approve available after a body or Open tap.
+        data["sticky"] = True
 
     buttons = notification.get("buttons")
     if buttons:
@@ -554,7 +599,11 @@ def service_openapi() -> dict[str, Any]:
                     "summary": "Feedback widget script",
                     "description": (
                         "Public script. It contains no broker token. "
-                        "POST /v1/feedback still requires the bearer token."
+                        "Load it with a data-service attribute, and optional "
+                        "data-surface, data-item-id, and data-app-commit attributes. "
+                        "The widget posts to the page origin, so the embedding app "
+                        "must proxy POST /v1/feedback and add "
+                        "Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN on the server."
                     ),
                     "responses": {"200": {"description": "JavaScript feedback widget"}},
                 }
@@ -581,6 +630,7 @@ ACTION_RECORDER_TASK_KEY = web.AppKey("notification_action_recorder_task", async
 PEBBLE_STATE_KEY = web.AppKey("pebble_state", dict)
 PEBBLE_FORWARDER_KEY = web.AppKey("pebble_forwarder", object)
 PEBBLE_TRANSCRIBER_KEY = web.AppKey("pebble_transcriber", object)
+GITHUB_REVIEWER_KEY = web.AppKey("github_reviewer", PullRequestReviewPoster)
 
 
 def _bearer_protected(handler):
@@ -656,6 +706,7 @@ def _register_protected_routes(app: web.Application) -> None:
         "record_workflow_report": record_workflow_report,
         "list_workflow_reports": list_workflow_reports,
         "get_workflow_report": get_workflow_report,
+        "post_pr_review": post_pr_review,
         "post_status_update": post_status_update,
         "send_catchup": send_catchup,
     }
@@ -686,6 +737,7 @@ def create_app(
     pebble_transcriber: Any | None = None,
     feedback_poster: Any | None = None,
     feedback_sleep: Any | None = None,
+    github_reviewer: Any | None = None,
     catchup_speech: Any | None = None,
 ) -> web.Application:
     pebble_settings = PebbleSettings.from_config(config)
@@ -697,6 +749,8 @@ def create_app(
         config.grok_feedback_webhook_key,
         config.xai_api_key,
         config.ha_long_lived_token,
+        config.second_eye_app_private_key,
+        normalize_private_key(config.second_eye_app_private_key),
     )
     prepare_pebble_storage(config.pebble_ledger_path)
     app = web.Application(middlewares=[feedback_cors_middleware])
@@ -758,6 +812,8 @@ def create_app(
         app[PEBBLE_FORWARDER_KEY] = pebble_forwarder
     if pebble_transcriber is not None:
         app[PEBBLE_TRANSCRIBER_KEY] = pebble_transcriber
+    if github_reviewer is not None:
+        app[GITHUB_REVIEWER_KEY] = github_reviewer
     _register_public_routes(app)
     _register_protected_routes(app)
     _register_http_only_routes(app)
@@ -1159,7 +1215,7 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
         notification["recipient"] = recipient
         notification["notify_service"] = notify_service
         notification_id = ledger.begin_notification(notification)
-        notification = apply_feedback_button(notification, notification_id)
+        notification = apply_notification_actions(notification, notification_id)
         service_data = build_service_data(notification)
         context_id = await request.app[HA_CLIENT_KEY].send_notification(
             service_data,
@@ -1426,10 +1482,17 @@ async def _capture_reply_fields(
     notification_id: int | None,
 ) -> dict[str, Any] | None:
     action = action_event.get("action")
-    if not isinstance(action, str) or not is_feedback_action(action):
+    if not isinstance(action, str):
         return None
-    text = action_event.get("reply_text")
-    if not isinstance(text, str) or not text.strip():
+    approved = is_approve_action(action)
+    if approved:
+        text = APPROVE_TEXT
+    elif is_feedback_action(action):
+        text = action_event.get("reply_text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        text = text.strip()
+    else:
         return None
     resolved_id = notification_id if isinstance(notification_id, int) else notification_id_from_action(action)
     if resolved_id is None:
@@ -1437,11 +1500,45 @@ async def _capture_reply_fields(
     notification = app[LEDGER_KEY].get_notification(resolved_id)
     if notification is None:
         return None
-    fields = notification_feedback_fields(notification, text.strip())
+    fields = notification_feedback_fields(notification, text)
+    if approved:
+        recipient = (notification.get("payload") or {}).get("recipient")
+        fields["who"] = device_who(recipient)
     record, created = app[FEEDBACK_LEDGER_KEY].create(fields)
+    if approved:
+        await _acknowledge_approval(app, notification)
     if not created and record.get("delivery", {}).get("status") == "delivered":
         return record
     return await _deliver_record(app, record)
+
+
+async def _acknowledge_approval(app: web.Application, notification: dict[str, Any]) -> None:
+    """Replace the sticky approval notification so Approve is no longer shown."""
+
+    tag = notification.get("tag")
+    notify_service = (notification.get("payload") or {}).get("notify_service")
+    if not tag or not notify_service:
+        return
+    data: dict[str, Any] = {
+        "tag": tag,
+        "ttl": IMMEDIATE_DELIVERY_TTL,
+        "priority": IMMEDIATE_DELIVERY_PRIORITY,
+        "sticky": False,
+    }
+    url = notification.get("url")
+    if url:
+        data["url"] = url
+        data["clickAction"] = url
+        data["actions"] = [open_button(url)]
+    service_data = {
+        "title": "Approved ✓",
+        "message": notification.get("title") or "Approval recorded.",
+        "data": data,
+    }
+    try:
+        await app[HA_CLIENT_KEY].send_notification(service_data, notify_service=notify_service)
+    except Exception:
+        LOGGER.warning("Failed to replace approved notification tag=%s", tag, exc_info=True)
 
 
 async def _capture_recorded_reply(
@@ -1551,6 +1648,32 @@ async def get_workflow_report(request: web.Request) -> web.Response:
             detail="report_id",
         )
     return web.json_response({"report": report})
+
+
+
+async def post_pr_review(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        review = validate_pr_review_payload(payload)
+    except ReviewRejected as exc:
+        return error_response(exc.status, exc.code, str(exc), detail=exc.field)
+    except ValueError:
+        return error_response(
+            HTTPStatus.BAD_REQUEST,
+            "invalid_request",
+            "Request body must be a JSON object",
+        )
+
+    reviewer = request.app.get(GITHUB_REVIEWER_KEY)
+    if reviewer is None:
+        reviewer = GitHubAppReviewer.from_config(request.app[CONFIG_KEY])
+    try:
+        result = await reviewer.post_review(review)
+    except ReviewRejected as exc:
+        return error_response(exc.status, exc.code, str(exc), detail=exc.field)
+    except GitHubAPIError as exc:
+        return error_response(exc.status, exc.code, str(exc))
+    return web.json_response(result)
 
 
 def parse_limit(raw_limit: str | None, *, default: int) -> int:

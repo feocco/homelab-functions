@@ -17,8 +17,10 @@ python3 -m venv .venv
 ./.venv/bin/pip install -e '.[test]'
 ```
 
-Put the server variables from the README configuration section in `.env`,
-then start the broker:
+Put the process variables listed on `GET /docs#urls` in `.env`, along with
+`HA_URL`, `HA_LONG_LIVED_TOKEN`, `HA_NOTIFY_JOE_SERVICE`,
+`HA_NOTIFY_JESS_SERVICE`, `SERVICE_HOST`, and `SERVICE_PORT`.
+Then start the broker:
 
 ```bash
 ./.venv/bin/python -m homelab.server
@@ -39,12 +41,22 @@ It reads `HOMELAB_FUNCTIONS_URL` and `HOMELAB_FUNCTIONS_TOKEN`.
 ## Tests
 
 ```bash
-./.venv/bin/pip install -e '.[test,lint]'
-./.venv/bin/pytest -q
-./.venv/bin/ruff check .
-./.venv/bin/ruff format --check .
-./.venv/bin/pyright
+scripts/verify            # test and lint, the same commands CI runs
+scripts/verify --job lint # one job; --list prints them
 ```
+
+`scripts/verify` installs `.[test,lint]` into a fresh venv under
+`~/.cache/eng-gates/venv` (CI uses `.venv`), so a local pass means the CI
+`test` and `lint` jobs pass. Each of those jobs, and the Destructive migration
+guard, has one run step: `scripts/verify --job NAME`.
+
+Before `git push` or `gh pr create` in a Cursor session, the shared eng-gates
+hook (`.cursor/hooks/pre-pr-gate`, pinned in `.cursor/hooks/eng-gates.lock`)
+runs `scripts/verify` on the committed tree and checks the PR body with
+`scripts/check-pr-evidence --body-file`. Fill in
+`.github/pull_request_template.md`, write it to a file, and pass `--body-file`.
+Do not edit the hook files here; change feocco/eng-gates and sync.
+`scripts/install-hooks` adds the same gate as a git pre-push hook.
 
 `tests/test_access_vector_parity.py` fails when the registry, routes,
 client, MCP tools, `/docs` page, caller matrix, or plugin skill drift
@@ -111,12 +123,23 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
   `GROK_PEBBLE_WEBHOOK_URL` and `GROK_PEBBLE_WEBHOOK_KEY`. `double-click-hold`
   uses `GROK_PEBBLE_WORK_WEBHOOK_URL` and `GROK_PEBBLE_WORK_WEBHOOK_KEY`, which
   have no default. Any other gesture is rejected. Missing work configuration
-  returns 503 `work_webhook_not_configured` and must not forward to the
+  archives the delivery, returns 200 `accepted` with code
+  `work_webhook_not_configured`, and must not forward to the
   personal webhook. Do not add a second route for this split.
+  An empty speech-to-text result is also 200 `accepted` with code
+  `empty_transcript`; it is not a 502, and it is not forwarded.
 - Pebble audio is kept permanently in `homelab/pebble_archive.py`, byte for
   byte, keyed by ring. It never leaves the host: not in the JSON forward, not
   in logs, not through an MCP tool or client method. Do not log ring ids or
   transcripts. Test fixtures use the synthetic tone in `tests/fixtures/`.
+
+- `POST /v1/github/pr-review` (`post_pr_review`) posts a GitHub pull request
+  review as a GitHub App. The review event is always COMMENT. The process
+  reads `SECOND_EYE_APP_ID`, `SECOND_EYE_APP_PRIVATE_KEY`, and
+  `SECOND_EYE_REPO_ALLOWLIST`. `render-service-env` strips a
+  `HOMELAB_FUNCTIONS__` prefix if those secrets are added later. Do not read
+  the prefixed names here. Do not log the key or tokens. A missing app id or
+  private key returns 503 `second_eye_app_not_configured`.
 - Do not add generic Home Assistant state, event, or service-call
   operations to the registry. Use `homelab.HomeAssistantWebSocketClient`
   for that work.
@@ -133,8 +156,8 @@ Callers and their ledger conventions live in `CONSUMERS` in
   docstrings.
 - Add class-level usage examples when lifecycle matters, such as async
   context managers.
-- Keep README examples for end-to-end workflows. Keep docstrings for
-  call-site usage.
+- Keep `/docs` recipes for end-to-end workflows. Keep docstrings for
+  call-site usage. Do not list `/v1` routes in the README.
 - Use `homelab.HomeAssistantWebSocketClient` for new Python Home Assistant
   integrations.
 - Keep comments only when they record a non-obvious reason the code cannot
