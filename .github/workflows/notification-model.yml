@@ -1,0 +1,31 @@
+name: Notification model
+
+# Deterministic model check: pinned TLC 2.19, one worker, fingerprint
+# polynomial 1, breadth-first search, no clocks. A green run is exhaustive
+# within the bounds in specs/notification/Notification.cfg. Hypothesis
+# property tests run in the Tests workflow with the rest of pytest.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  model-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Check the notification model
+        run: python3 specs/notification/check.py
