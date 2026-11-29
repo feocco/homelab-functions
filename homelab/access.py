@@ -241,6 +241,11 @@ PUBLIC_ENDPOINTS: tuple[PublicEndpoint, ...] = (
         "/v1/feedback/widget.js",
         "Dependency-free feedback button. The script contains no broker token.",
     ),
+    PublicEndpoint(
+        "GET",
+        "/v1/catchup/audio/{token}",
+        "One catch-up MP3 behind a random 32-character link that expires after 7 days, so a phone tap can play it.",
+    ),
 )
 
 ERROR_RESPONSE_SCHEMA: Mapping[str, Any] = freeze(
@@ -489,6 +494,47 @@ ACCESS_VECTOR = AccessVector(
                 AccessError("400", "Invalid report id"),
                 AccessError("404", "Report not found"),
             ),
+        ),
+        AccessOperation(
+            operation_id="post_status_update",
+            method="POST",
+            path="/v1/status/joe",
+            summary="Post bot's latest status update for Joe",
+            description=(
+                "Store bot's latest status update for Joe, for the ring catch-up. Write it to be heard: "
+                "plain sentences, no markdown or links. A question is taken from the question field, or "
+                "from the last sentence when it ends in a question mark. The next personal ring reply "
+                "after the catch-up is forwarded with reply_to naming that question."
+            ),
+            domain="Catch-up",
+            parameters=(
+                _param("text", "body", _STRING, required=True),
+                _param("question", "body", _STRING),
+                _param("question_id", "body", _STRING),
+                _param("source", "body", _STRING),
+            ),
+            errors=_documented_errors(AccessError("400", "Invalid request")),
+            body_component="StatusUpdateRequest",
+        ),
+        AccessOperation(
+            operation_id="send_catchup",
+            method="POST",
+            path="/v1/catchup/joe",
+            summary="Speak bot's latest status to Joe's phone",
+            description=(
+                "Turn the latest status update into Grok speech and notify Joe. Tapping the notification "
+                "plays the MP3. The ring triggers the same path when Joe says catch me up on the personal "
+                "gesture. Set test to mark the notification as a test."
+            ),
+            domain="Catch-up",
+            parameters=(_param("test", "body", _BOOLEAN, default=False),),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("502", "Grok speech or Home Assistant failed"),
+                AccessError("503", "Grok speech is not configured"),
+                AccessError("504", "Timed out calling Home Assistant"),
+            ),
+            body_component="CatchupRequest",
         ),
     )
 )

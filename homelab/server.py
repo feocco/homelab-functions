@@ -25,6 +25,7 @@ from .access import (
     to_jsonable,
 )
 from .action_recorder import NotificationActionRecorder
+from .catchup import CatchupError, CatchupStore, XaiSpeech, spoken_script
 from .docs_page import DOCS_HEADERS, service_docs_html
 from .feedback import (
     FEEDBACK_WEBHOOK_KEY_ENV,
@@ -120,6 +121,8 @@ class Config:
     xai_stt_model: str = DEFAULT_STT_MODEL
     pebble_ledger_path: str = "/app/data/pebble-events.sqlite3"
     pebble_audio_dir: str = "/app/data/pebble-audio"
+    catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
+    catchup_voice_id: str = "eve"
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -177,6 +180,10 @@ class Config:
                 "/app/data/pebble-events.sqlite3",
             ),
             pebble_audio_dir=os.environ.get("PEBBLE_AUDIO_DIR", "/app/data/pebble-audio"),
+            catchup_public_base_url=os.environ.get(
+                "CATCHUP_PUBLIC_BASE_URL", "https://homelab-functions.home.feocco.com"
+            ).rstrip("/"),
+            catchup_voice_id=os.environ.get("CATCHUP_VOICE_ID", "eve").strip() or "eve",
         )
 
 
@@ -616,6 +623,7 @@ def _register_public_routes(app: web.Application) -> None:
         "/docs": docs,
         "/openapi.json": openapi,
         "/v1/feedback/widget.js": feedback_widget,
+        "/v1/catchup/audio/{token}": catchup_audio,
     }
     declared = {endpoint.path for endpoint in PUBLIC_ENDPOINTS}
     if set(handlers) != declared:
@@ -639,6 +647,8 @@ def _register_protected_routes(app: web.Application) -> None:
         "record_workflow_report": record_workflow_report,
         "list_workflow_reports": list_workflow_reports,
         "get_workflow_report": get_workflow_report,
+        "post_status_update": post_status_update,
+        "send_catchup": send_catchup,
     }
     declared = {operation.operation_id for operation in ACCESS_VECTOR}
     registered = set(handlers)
@@ -667,6 +677,7 @@ def create_app(
     pebble_transcriber: Any | None = None,
     feedback_poster: Any | None = None,
     feedback_sleep: Any | None = None,
+    catchup_speech: Any | None = None,
 ) -> web.Application:
     pebble_settings = PebbleSettings.from_config(config)
     install_secret_redaction(
@@ -707,6 +718,13 @@ def create_app(
         "settings": pebble_settings,
         "archive": PebbleAudioArchive(config.pebble_audio_dir),
     }
+    app[CATCHUP_KEY] = Catchup(
+        app,
+        # Same SQLite file as the Pebble ledger, so the nightly backup already covers it.
+        CatchupStore(config.pebble_ledger_path, str(pathlib.Path(config.pebble_ledger_path).parent / "catchup-audio")),
+        catchup_speech
+        or XaiSpeech(config.xai_api_key, max(config.request_timeout_seconds, 30), voice_id=config.catchup_voice_id),
+    )
     if pebble_forwarder is not None:
         app[PEBBLE_FORWARDER_KEY] = pebble_forwarder
     if pebble_transcriber is not None:
@@ -760,6 +778,7 @@ async def relay_pebble(request: web.Request) -> web.Response:
             archive=request.app[PEBBLE_STATE_KEY]["archive"],
             forwarder=request.app.get(PEBBLE_FORWARDER_KEY) or _default_pebble_forwarder(config),
             transcriber=request.app.get(PEBBLE_TRANSCRIBER_KEY),
+            catchup=request.app[CATCHUP_KEY],
         )
     except web.HTTPRequestEntityTooLarge:
         return error_response(
@@ -770,7 +789,121 @@ async def relay_pebble(request: web.Request) -> web.Response:
     except PebbleRequestError as exc:
         LOGGER.warning("pebble relay rejected code=%s", exc.code)
         return error_response(exc.status, exc.code, str(exc), detail=exc.detail)
+    except CatchupError as exc:
+        LOGGER.warning("pebble catch-up failed code=%s", exc.code)
+        return error_response(HTTPStatus.BAD_GATEWAY, exc.code, str(exc))
+    except (asyncio.TimeoutError, HomeAssistantError):
+        LOGGER.warning("pebble catch-up notification failed")
+        return error_response(HTTPStatus.BAD_GATEWAY, "ha_error", "Catch-up notification failed")
     return web.json_response(result)
+
+
+class Catchup:
+    """Speak the latest status to Joe and link his next ring reply to its question."""
+
+    def __init__(self, app: web.Application, store: CatchupStore, speech: Any) -> None:
+        self.app = app
+        self.store = store
+        self.speech = speech
+
+    async def deliver(self, *, test: bool = False, trigger: str = "api") -> dict[str, Any]:
+        config = self.app[CONFIG_KEY]
+        status = self.store.latest_status()
+        audio = await self.speech.speak(spoken_script(status))
+        token = self.store.save_audio(audio, status)
+        url = f"{config.catchup_public_base_url}/v1/catchup/audio/{token}"
+        preview = status.text if status else "No status update yet."
+        notification: dict[str, Any] = {
+            "title": "Test: bot catch-up" if test else "Bot catch-up",
+            "message": f"Tap to listen. {preview[:240]}",
+            "tag": "bot-catchup",
+            "group": "bot-catchup",
+            "url": url,
+            "feedback": False,
+            "recipient": "joe",
+            "notify_service": config.ha_notify_joe_service,
+        }
+        ledger = self.app[LEDGER_KEY]
+        notification_id = ledger.begin_notification(notification)
+        try:
+            service_data = build_service_data(notification)
+            context_id = await self.app[HA_CLIENT_KEY].send_notification(
+                service_data, notify_service=config.ha_notify_joe_service
+            )
+        except BaseException:
+            ledger.fail_notification(notification_id)
+            raise
+        record = ledger.finish_notification(notification_id, notification, service_data, ha_context_id=context_id)
+        if status is not None:
+            self.store.mark_asked(status)
+        LOGGER.info("catch-up sent trigger=%s has_question=%s", trigger, bool(status and status.question))
+        return {
+            "status": "sent",
+            "notification_id": record["id"],
+            "audio_url": url,
+            "status_update_id": None if status is None else status.id,
+            "question_id": None if status is None else status.question_id,
+        }
+
+    async def on_ring_request(self, *, ring_id: str, event_id: str) -> dict[str, Any]:
+        result = await self.deliver(trigger="ring")
+        return {**result, "ring_id": ring_id, "event_id": event_id}
+
+    def link_reply(self, event_id: str) -> dict[str, Any] | None:
+        link = self.store.link_reply(event_id)
+        return None if link is None else link.as_json()
+
+
+CATCHUP_KEY = web.AppKey("catchup", Catchup)
+
+
+async def post_status_update(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "Request body must be a JSON object")
+    if not isinstance(payload, dict) or not isinstance(payload.get("text"), str):
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "text is required", detail="text")
+    optional = {}
+    for field in ("question", "question_id", "source"):
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", f"{field} must be a string", detail=field)
+        optional[field] = value
+    try:
+        status = request.app[CATCHUP_KEY].store.post_status(payload["text"], **optional)
+    except CatchupError as exc:
+        return error_response(HTTPStatus.BAD_REQUEST, exc.code, str(exc))
+    return web.json_response({"status": "stored", "status_update": status.__dict__})
+
+
+async def send_catchup(request: web.Request) -> web.Response:
+    payload: Any = {}
+    if request.can_read_body:
+        try:
+            payload = await request.json()
+        except json.JSONDecodeError:
+            return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "Request body must be a JSON object")
+    test = payload.get("test", False) if isinstance(payload, dict) else None
+    if not isinstance(test, bool):
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "test must be a boolean", detail="test")
+    try:
+        result = await request.app[CATCHUP_KEY].deliver(test=test)
+    except CatchupError as exc:
+        status = HTTPStatus.SERVICE_UNAVAILABLE if exc.code == "tts_not_configured" else HTTPStatus.BAD_GATEWAY
+        return error_response(status, exc.code, str(exc))
+    except asyncio.TimeoutError:
+        return error_response(HTTPStatus.GATEWAY_TIMEOUT, "ha_timeout", "Timed out calling Home Assistant")
+    except HomeAssistantError:
+        return error_response(HTTPStatus.BAD_GATEWAY, "ha_error", "Home Assistant rejected the notification request")
+    return web.json_response(result)
+
+
+async def catchup_audio(request: web.Request) -> web.StreamResponse:
+    path = request.app[CATCHUP_KEY].store.audio_path(request.match_info["token"])
+    if path is None:
+        return error_response(HTTPStatus.NOT_FOUND, "not_found", "Catch-up audio not found or expired")
+    return web.FileResponse(path, headers={"Content-Type": "audio/mpeg", "Cache-Control": "private, no-store"})
 
 
 def _pebble_ledger(request: web.Request) -> PebbleLedger:

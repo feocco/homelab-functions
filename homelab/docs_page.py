@@ -47,6 +47,10 @@ DOMAIN_SUMMARIES = {
     "Workflow reports": (
         "Durable “please investigate” records submitted from a notification’s Report button."
     ),
+    "Catch-up": (
+        "Bot posts its latest status for Joe. A ring \u201ccatch me up\u201d or a call speaks it with Grok "
+        "as a tap-to-play phone notification, and Joe\u2019s next ring reply is linked to its question."
+    ),
     "Feedback": (
         "Free-text feedback from a notification reply, a tailnet page, or a voice client, "
         "with webhook delivery and triage actions."

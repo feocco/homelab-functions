@@ -280,6 +280,26 @@ class HomelabFunctionsClient:
 
         return self.call("get_workflow_report", {"report_id": report_id})
 
+    def post_status_update(
+        self,
+        text: str,
+        *,
+        question: str | None = None,
+        question_id: str | None = None,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        """Post bot's latest status update for Joe, written to be heard."""
+
+        return self.call(
+            "post_status_update",
+            {"text": text, "question": question, "question_id": question_id, "source": source},
+        )
+
+    def send_catchup(self, *, test: bool = False) -> dict[str, Any]:
+        """Speak bot's latest status to Joe's phone as a tap-to-play notification."""
+
+        return self.call("send_catchup", {"test": test})
+
     def call(self, operation_id: str, arguments: Mapping[str, Any] | None = None) -> Any:
         """Call one registry operation by id.
 
@@ -679,3 +699,35 @@ def _parse_error_payload(body: str) -> dict[str, str]:
     if isinstance(payload, dict):
         return {"message": str(payload.get("message") or payload)}
     return {"message": str(payload)}
+
+
+def post_status_update(
+    text: str,
+    *,
+    question: str | None = None,
+    question_id: str | None = None,
+    source: str | None = None,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Post bot's latest status update for Joe, written to be heard."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).post_status_update(
+        text,
+        question=question,
+        question_id=question_id,
+        source=source,
+    )
+
+
+def send_catchup(
+    *,
+    test: bool = False,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 60,
+) -> dict[str, Any]:
+    """Speak bot's latest status to Joe's phone as a tap-to-play notification."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).send_catchup(test=test)

@@ -31,6 +31,7 @@ from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, FormData
 
+from .catchup import is_catchup_request
 from .pebble_archive import ClipLocation, PebbleAudioArchive, validate_ring_id
 
 
@@ -53,6 +54,7 @@ _DEVICE_DELIVERY_RE = re.compile(
     r"^ring_(?P<device>[0-9A-Fa-f]{12})-\d+-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
 _AUTHORIZATION_RE = re.compile(r"(?i)(authorization:\s*bearer\s+)\S+")
+_CATCHUP_AUDIO_LINK_RE = re.compile(r"(/v1/catchup/audio/)[A-Za-z0-9_-]+")
 _BEARER_PREFIX = "Bearer "
 _FORWARDED_SOURCE_FIELDS = frozenset(
     {
@@ -290,6 +292,7 @@ class SecretRedactingFilter(logging.Filter):
     def _redact(self, text: str) -> str:
         for secret in self.secrets:
             text = text.replace(secret, "[redacted]")
+        text = _CATCHUP_AUDIO_LINK_RE.sub(r"\1[redacted]", text)
         return _AUTHORIZATION_RE.sub(r"\1[redacted]", text)
 
 
@@ -635,7 +638,15 @@ async def relay_event(
     archive: PebbleAudioArchive,
     forwarder: Any,
     transcriber: Any | None,
+    catchup: Any | None = None,
 ) -> dict[str, Any]:
+    """Archive, transcribe, and forward one ring event.
+
+    ``catchup`` (``homelab.server.Catchup``) takes over a personal-gesture
+    "catch me up" instead of forwarding it, and otherwise adds ``reply_to``
+    when the event answers the question in the last catch-up.
+    """
+
     if not settings.rings:
         raise PebbleRequestError(
             HTTPStatus.SERVICE_UNAVAILABLE,
@@ -696,12 +707,28 @@ async def relay_event(
             duration = transcribed.duration_seconds
             if clip is not None:
                 archive.set_transcript(clip, transcript_text, "xai-stt")
-        payload = _forward_payload(event, ring_id, transcript_text or "", duration, fields)
-        await forwarder.post_json(webhook_url, webhook_key, payload)
-    except Exception:
+        personal = catchup is not None and route.destination == "personal"
+        if personal and is_catchup_request(transcript_text or ""):
+            delivered = await catchup.on_ring_request(ring_id=ring_id, event_id=event["event_id"])
+        else:
+            delivered = None
+            payload = _forward_payload(event, ring_id, transcript_text or "", duration, fields)
+            reply_to = catchup.link_reply(event["event_id"]) if personal else None
+            if reply_to is not None:
+                payload["reply_to"] = reply_to
+            await forwarder.post_json(webhook_url, webhook_key, payload)
+    except BaseException:
         ledger.release(event["event_id"])
         raise
     ledger.mark_forwarded(event["event_id"])
+    if delivered is not None:
+        LOGGER.info("pebble relay catch-up event=%s", event_log_id(event["event_id"]))
+        return {
+            "status": "catchup",
+            "event_id": event["event_id"],
+            "duplicate": False,
+            "notification_id": delivered["notification_id"],
+        }
     LOGGER.info(
         "pebble relay forwarded event=%s press_count=%s destination=%s",
         event_log_id(event["event_id"]),

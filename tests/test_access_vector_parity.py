@@ -29,7 +29,7 @@ from homelab.server import Config, HomeAssistantError, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "parity-token-do-not-leak"
-PUBLIC_PATHS = ("/health", "/docs", "/openapi.json", "/v1/feedback/widget.js")
+PUBLIC_PATHS = ("/health", "/docs", "/openapi.json", "/v1/feedback/widget.js", "/v1/catchup/audio/{token}")
 TIMESTAMP = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$"
 
 STRING = {"type": "string"}
@@ -293,6 +293,50 @@ CONTRACTS = (
         ),
         "errors": REPORT_ERRORS,
     },
+    {
+        "operation_id": "post_status_update",
+        "method": "POST",
+        "path": "/v1/status/joe",
+        "summary": "Post bot's latest status update for Joe",
+        "description": (
+            "Store bot's latest status update for Joe, for the ring catch-up. Write it to be heard: "
+            "plain sentences, no markdown or links. A question is taken from the question field, or "
+            "from the last sentence when it ends in a question mark. The next personal ring reply "
+            "after the catch-up is forwarded with reply_to naming that question."
+        ),
+        "domain": "Catch-up",
+        "parameters": (
+            {"name": "text", "location": "body", "required": True, "schema": STRING},
+            {"name": "question", "location": "body", "required": False, "schema": STRING},
+            {"name": "question_id", "location": "body", "required": False, "schema": STRING},
+            {"name": "source", "location": "body", "required": False, "schema": STRING},
+        ),
+        "errors": REQUEST_ERRORS,
+        "body_component": "StatusUpdateRequest",
+    },
+    {
+        "operation_id": "send_catchup",
+        "method": "POST",
+        "path": "/v1/catchup/joe",
+        "summary": "Speak bot's latest status to Joe's phone",
+        "description": (
+            "Turn the latest status update into Grok speech and notify Joe. Tapping the notification "
+            "plays the MP3. The ring triggers the same path when Joe says catch me up on the personal "
+            "gesture. Set test to mark the notification as a test."
+        ),
+        "domain": "Catch-up",
+        "parameters": (
+            {"name": "test", "location": "body", "required": False, "schema": BOOLEAN, "default": False},
+        ),
+        "errors": (
+            INVALID_REQUEST,
+            UNAUTHORIZED,
+            {"status": "502", "description": "Grok speech or Home Assistant failed"},
+            {"status": "503", "description": "Grok speech is not configured"},
+            {"status": "504", "description": "Timed out calling Home Assistant"},
+        ),
+        "body_component": "CatchupRequest",
+    },
 )
 
 EXPECTED_IDS = (
@@ -309,6 +353,8 @@ EXPECTED_IDS = (
     "record_workflow_report",
     "list_workflow_reports",
     "get_workflow_report",
+    "post_status_update",
+    "send_catchup",
 )
 EXPECTED_ROUTES = (
     ("POST", "/v1/notify/joe"),
@@ -324,6 +370,8 @@ EXPECTED_ROUTES = (
     ("POST", "/v1/workflow-reports"),
     ("GET", "/v1/workflow-reports"),
     ("GET", "/v1/workflow-reports/{report_id}"),
+    ("POST", "/v1/status/joe"),
+    ("POST", "/v1/catchup/joe"),
     ("POST", "/v1/pebble"),
 )
 
@@ -343,9 +391,11 @@ PUBLIC_EXPORTS = [
     "list_workflow_reports",
     "notify_jess",
     "notify_joe",
+    "post_status_update",
     "record_feedback_action",
     "record_notification_action",
     "record_workflow_report",
+    "send_catchup",
     "submit_feedback",
     "workflow_report_button",
     "websocket_url",
@@ -870,6 +920,29 @@ class ClientHelperTests(unittest.TestCase):
                 None,
             ),
             (
+                lambda: homelab.post_status_update(
+                    "PR is open. Merge it?",
+                    question="Merge it?",
+                    question_id="q_1",
+                    source="bot",
+                    service_url=base,
+                    token=token,
+                ),
+                {"marker": "post_status_update"},
+                "POST",
+                "/v1/status/joe",
+                {},
+                {"text": "PR is open. Merge it?", "question": "Merge it?", "question_id": "q_1", "source": "bot"},
+            ),
+            (
+                lambda: homelab.send_catchup(test=True, service_url=base, token=token),
+                {"marker": "send_catchup"},
+                "POST",
+                "/v1/catchup/joe",
+                {},
+                {"test": True},
+            ),
+            (
                 lambda: homelab.record_workflow_report(
                     "cat-food",
                     "Bowl empty",
@@ -1216,7 +1289,7 @@ class OpenAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(catalog.status, 401)
 
     async def test_every_registry_route_rejects_missing_bearer(self):
-        self.assertEqual(len(ACCESS_VECTOR), 13)
+        self.assertEqual(len(ACCESS_VECTOR), 15)
         for operation in ACCESS_VECTOR:
             path = operation.path
             for parameter in operation.parameters:
