@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/verify [--list | --job NAME | NAME]
+
+  (no args)    run every local job: test, lint
+  --job NAME   run one job; CI's required jobs call exactly this
+  --list       print job names
+
+Jobs:
+  test             pytest in a fresh venv with the test extra
+  lint             ruff check, ruff format --check, pyright, with the test and lint extras
+  migration-guard  scripts/check-destructive-migrations against the PR base (CI only:
+                   it needs the PR base and Joe's label, so it is not in the local set)
+USAGE
+}
+
+LOCAL_JOBS=(test lint)
+ALL_JOBS=(test lint migration-guard)
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}"
+
+pick_python() {
+  local candidate
+  for candidate in python3.12 python3; do
+    if command -v "${candidate}" >/dev/null 2>&1; then
+      printf '%s\n' "${candidate}"
+      return
+    fi
+  done
+  echo "verify: python3 not found" >&2
+  exit 1
+}
+
+venv() {
+  local python key
+  python="$(pick_python)"
+  if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    VENV="${ROOT}/.venv"
+  else
+    key="$( { printf '%s\n' "${ROOT}"; "${python}" --version; cat pyproject.toml; date +%F; } | sha256sum | cut -c1-16)"
+    VENV="${XDG_CACHE_HOME:-${HOME}/.cache}/eng-gates/venv/homelab-functions-${key}"
+  fi
+  if [[ ! -f "${VENV}/.verify-ready" ]]; then
+    echo "verify: installing .[test,lint] into ${VENV}" >&2
+    "${python}" -m venv --clear "${VENV}"
+    "${VENV}/bin/python" -m pip install -q -e ".[test,lint]"
+    touch "${VENV}/.verify-ready"
+  fi
+  export RUFF_CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/eng-gates/ruff"
+}
+
+job_test() {
+  venv
+  "${VENV}/bin/pytest" -q -p no:cacheprovider
+}
+
+job_lint() {
+  venv
+  "${VENV}/bin/ruff" check .
+  "${VENV}/bin/ruff" format --check .
+  "${VENV}/bin/pyright" --pythonpath "${VENV}/bin/python"
+}
+
+job_migration_guard() {
+  local base="origin/main" args
+  if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    base="${BASE:?BASE is the pull request base SHA}"
+  fi
+  args=(--base "${base}" --head HEAD)
+  if [[ "${GITHUB_ACTIONS:-}" == "true" && "${APPROVED:-}" == "true" ]]; then
+    args+=(--approved)
+  fi
+  python3 scripts/check-destructive-migrations "${args[@]}"
+}
+
+run() {
+  local job="$1"
+  echo "verify: ${job}" >&2
+  case "${job}" in
+    test) job_test ;;
+    lint) job_lint ;;
+    migration-guard) job_migration_guard ;;
+    *) echo "verify: unknown job ${job}" >&2; usage >&2; exit 2 ;;
+  esac
+  echo "verify: ${job} passed" >&2
+}
+
+case "${1:-}" in
+  -h|--help) usage ;;
+  --list) printf '%s\n' "${ALL_JOBS[@]}" ;;
+  --job) run "${2:?--job needs a name}" ;;
+  "") for job in "${LOCAL_JOBS[@]}"; do run "${job}"; done ;;
+  -*) usage >&2; exit 2 ;;
+  *) run "$1" ;;
+esac

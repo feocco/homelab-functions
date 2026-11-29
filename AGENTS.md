@@ -41,12 +41,22 @@ It reads `HOMELAB_FUNCTIONS_URL` and `HOMELAB_FUNCTIONS_TOKEN`.
 ## Tests
 
 ```bash
-./.venv/bin/pip install -e '.[test,lint]'
-./.venv/bin/pytest -q
-./.venv/bin/ruff check .
-./.venv/bin/ruff format --check .
-./.venv/bin/pyright
+scripts/verify            # test and lint, the same commands CI runs
+scripts/verify --job lint # one job; --list prints them
 ```
+
+`scripts/verify` installs `.[test,lint]` into a fresh venv under
+`~/.cache/eng-gates/venv` (CI uses `.venv`), so a local pass means the CI
+`test` and `lint` jobs pass. Each of those jobs, and the Destructive migration
+guard, has one run step: `scripts/verify --job NAME`.
+
+Before `git push` or `gh pr create` in a Cursor session, the shared eng-gates
+hook (`.cursor/hooks/pre-pr-gate`, pinned in `.cursor/hooks/eng-gates.lock`)
+runs `scripts/verify` on the committed tree and checks the PR body with
+`scripts/check-pr-evidence --body-file`. Fill in
+`.github/pull_request_template.md`, write it to a file, and pass `--body-file`.
+Do not edit the hook files here; change feocco/eng-gates and sync.
+`scripts/install-hooks` adds the same gate as a git pre-push hook.
 
 `tests/test_access_vector_parity.py` fails when the registry, routes,
 client, MCP tools, `/docs` page, caller matrix, or plugin skill drift

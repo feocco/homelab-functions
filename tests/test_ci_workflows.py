@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,10 @@ def indented_block(document: str, marker: str) -> list[str]:
     return block
 
 
+def run_lines(job: list[str]) -> list[str]:
+    return [line.strip() for line in job if line.strip().startswith("run:")]
+
+
 def test_pull_request_workflow_is_read_only_and_runs_the_suite():
     workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 
@@ -24,22 +29,36 @@ def test_pull_request_workflow_is_read_only_and_runs_the_suite():
     assert indented_block(workflow, "permissions:") == ["  contents: read"]
     test_job = indented_block(workflow, "  test:")
     assert "    runs-on: ubuntu-latest" in test_job
-    assert "        run: ./.venv/bin/pytest -q" in test_job
+    assert run_lines(test_job) == ["run: scripts/verify --job test"]
     assert "    permissions:" not in test_job
     assert "if:" not in workflow
     assert "continue-on-error:" not in workflow
     assert "write" not in workflow
 
 
-def test_pull_request_workflow_runs_ruff_and_pyright():
+def test_pull_request_workflow_runs_ruff_and_pyright_through_verify():
     workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
     lint_job = indented_block(workflow, "  lint:")
     assert "    runs-on: ubuntu-latest" in lint_job
-    assert '          ./.venv/bin/python -m pip install -e ".[test,lint]"' in lint_job
-    assert "        run: ./.venv/bin/ruff check ." in lint_job
-    assert "        run: ./.venv/bin/ruff format --check ." in lint_job
-    assert "        run: ./.venv/bin/pyright" in lint_job
+    assert run_lines(lint_job) == ["run: scripts/verify --job lint"]
     assert "    permissions:" not in lint_job
+    verify = (ROOT / "scripts/verify").read_text(encoding="utf-8")
+    assert 'pip install -q -e ".[test,lint]"' in verify
+    for step in ('ruff" check .', 'ruff" format --check .', 'pyright" --pythonpath'):
+        assert step in verify
+
+
+def test_migration_guard_runs_through_verify():
+    workflow = (ROOT / ".github/workflows/migration-guard.yml").read_text(encoding="utf-8")
+    guard_job = indented_block(workflow, "  destructive-migration-guard:")
+    assert run_lines(guard_job) == ["run: scripts/verify --job migration-guard"]
+
+
+def test_verify_lists_every_ci_job():
+    result = subprocess.run(
+        [str(ROOT / "scripts/verify"), "--list"], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.split() == ["test", "lint", "migration-guard"]
 
 
 def test_container_registry_write_permission_is_build_job_scoped():
