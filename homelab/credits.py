@@ -111,6 +111,7 @@ class CreditReport:
     balance_usd: float | None
     daily_burn_usd: float | None
     observed_at: datetime
+    dry_run: bool = False
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,7 @@ def parse_credit_report(payload: Any, *, now: datetime | None = None) -> CreditR
         "balance_usd",
         "daily_burn_usd",
         "observed_at",
+        "dry_run",
     }
     unknown = sorted(set(payload) - allowed)
     if unknown:
@@ -218,6 +220,7 @@ def parse_credit_report(payload: Any, *, now: datetime | None = None) -> CreditR
         balance_usd=balance,
         daily_burn_usd=burn,
         observed_at=observed_at,
+        dry_run=_optional_bool(payload, "dry_run"),
     )
 
 
@@ -593,6 +596,15 @@ def _service(payload: Mapping[str, Any]) -> str:
     if not service or len(service) > 80:
         raise CreditInputError("service must be 1 to 80 characters on one line", field="service")
     return service
+
+
+def _optional_bool(payload: Mapping[str, Any], name: str) -> bool:
+    if name not in payload or payload[name] is None:
+        return False
+    value = payload[name]
+    if not isinstance(value, bool):
+        raise CreditInputError(f"{name} must be a boolean", field=name)
+    return value
 
 
 def _optional_status(payload: Mapping[str, Any]) -> int | None:

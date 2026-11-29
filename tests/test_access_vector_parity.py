@@ -396,7 +396,8 @@ CONTRACTS = (
         "summary": "Report a provider credit observation",
         "description": (
             "Record an error, success, or balance observation and alert Joe "
-            "when the provider credit state changes."
+            "when the provider credit state changes. Set dry_run to classify "
+            "and render the push without calling Home Assistant or writing the ledger."
         ),
         "domain": "Credits",
         "parameters": (
@@ -408,6 +409,7 @@ CONTRACTS = (
             {"name": "balance_usd", "location": "body", "required": False, "schema": NUMBER},
             {"name": "daily_burn_usd", "location": "body", "required": False, "schema": NUMBER},
             {"name": "observed_at", "location": "body", "required": False, "schema": STRING},
+            {"name": "dry_run", "location": "body", "required": False, "schema": BOOLEAN, "default": False},
         ),
         "errors": NOTIFY_ERRORS,
         "body_component": "CreditReportRequest",
@@ -1259,6 +1261,7 @@ class ClientHelperTests(unittest.TestCase):
                     "balance_usd": 0,
                     "daily_burn_usd": 1.6,
                     "observed_at": "2026-11-20T15:04:00+00:00",
+                    "dry_run": False,
                 },
             ),
             (

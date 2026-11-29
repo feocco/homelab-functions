@@ -217,7 +217,7 @@ homelab-config in this change.
 
 ## Credit alerts
 
-The broker sends the push itself through the Home Assistant notify client. `report_credit` records an error, a success, or a balance for xAI, X, OpenAI, or Cursor. `pirate-radio` and a future `homelab-monitor` exporter call it with the service token. `get_credit_status` returns the stored state. Pebble STT failures are classified on the same path. Nothing in this feature calls a billing API.
+The broker sends the push itself through the Home Assistant notify client. `dry_run` on `report_credit` classifies against the stored snapshot and returns the rendered push and the Home Assistant payload without sending it or writing the ledger. `report_credit` records an error, a success, or a balance for xAI, X, OpenAI, or Cursor. `pirate-radio` and a future `homelab-monitor` exporter call it with the service token. `get_credit_status` returns the stored state. Pebble STT failures are classified on the same path. Nothing in this feature calls a billing API.
 
 Each provider is `ok`, `low`, or `out`. The low line is the larger of the provider floor and three days of the latest daily burn. xAI, OpenAI, and Cursor use a $5 floor. X uses $2. A balance at or below zero, or a classified credit error, moves the provider to `out`. A balance below the low line moves it to `low`. It returns to `ok` when the balance reaches the low line plus $1, or when a success arrives while the provider is `out`. Joe gets one push on each state change. A later report at least 24 hours after the last out push sends one reminder. The group is `api-credits` and the tag is `api-credits-<provider>`. The only button is Open billing.
 

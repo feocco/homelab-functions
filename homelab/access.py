@@ -624,7 +624,8 @@ ACCESS_VECTOR = AccessVector(
             summary="Report a provider credit observation",
             description=(
                 "Record an error, success, or balance observation and alert Joe "
-                "when the provider credit state changes."
+                "when the provider credit state changes. Set dry_run to classify "
+                "and render the push without calling Home Assistant or writing the ledger."
             ),
             domain="Credits",
             parameters=(
@@ -636,6 +637,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("balance_usd", "body", _NUMBER),
                 _param("daily_burn_usd", "body", _NUMBER),
                 _param("observed_at", "body", _STRING),
+                _param("dry_run", "body", _BOOLEAN, default=False),
             ),
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),

@@ -424,6 +424,92 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.fake.calls), 1)
         self.assertEqual(self.push()["message"], XAI_OUT_UNKNOWN)
 
+    async def test_dry_run_renders_the_push_without_writing_or_notifying(self):
+        ledger_path = Path(self.tmp.name) / "notifications.sqlite3"
+        before = ledger_path.read_bytes()
+        preview = await self.report(
+            {
+                "provider": "xai",
+                "service": "pirate-radio",
+                "kind": "error",
+                "status": 403,
+                "body": "used all available credits",
+                "observed_at": T0,
+                "dry_run": True,
+            }
+        )
+        self.assertEqual(preview.status, 200)
+        body = await preview.json()
+        self.assertTrue(body["dry_run"])
+        self.assertFalse(body["pushed"])
+        self.assertIsNone(body["notification_id"])
+        self.assertEqual(body["state"], "out")
+        self.assertEqual(body["push"]["title"], "xAI is out of credits")
+        self.assertEqual(body["push"]["message"], XAI_OUT_UNKNOWN)
+        self.assertEqual(body["notify_service"], JOE_SERVICE)
+        self.assertEqual(body["service_data"]["title"], "xAI is out of credits")
+        self.assertEqual(body["service_data"]["message"], XAI_OUT_UNKNOWN)
+        self.assertEqual(body["service_data"]["data"]["group"], "api-credits")
+        self.assertEqual(body["service_data"]["data"]["tag"], "api-credits-xai")
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(ledger_path.read_bytes(), before)
+        provider = (await (await self.status()).json())["providers"][0]
+        self.assertEqual(provider["state"], "ok")
+        self.assertEqual(provider["error_count"], 0)
+        self.assertEqual(provider["services"], [])
+
+        rejected = await self.report(
+            {
+                "provider": "xai",
+                "service": "pirate-radio",
+                "kind": "error",
+                "status": 403,
+                "body": "used all available credits",
+                "dry_run": "true",
+            }
+        )
+        self.assertEqual(rejected.status, 400)
+        self.assertEqual(ledger_path.read_bytes(), before)
+
+        real = await self.report(
+            {
+                "provider": "xai",
+                "service": "pirate-radio",
+                "kind": "error",
+                "status": 403,
+                "body": "used all available credits",
+                "observed_at": T0,
+            }
+        )
+        self.assertEqual(real.status, 200)
+        self.assertTrue((await real.json())["pushed"])
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(self.fake.calls[0]["service_data"], body["service_data"])
+        self.assertEqual(self.fake.calls[0]["notify_service"], body["notify_service"])
+
+        stored = ledger_path.read_bytes()
+        again = await self.report(
+            {
+                "provider": "xai",
+                "service": "pebble",
+                "kind": "error",
+                "status": 403,
+                "body": "used all available credits",
+                "observed_at": T1,
+                "dry_run": True,
+            }
+        )
+        self.assertEqual(again.status, 200)
+        again_body = await again.json()
+        self.assertFalse(again_body["pushed"])
+        self.assertIsNone(again_body["service_data"])
+        self.assertEqual(again_body["error_count"], 2)
+        self.assertEqual(len(self.fake.calls), 1)
+        self.assertEqual(ledger_path.read_bytes(), stored)
+        provider = (await (await self.status()).json())["providers"][0]
+        self.assertEqual(provider["error_count"], 1)
+        self.assertEqual(provider["services"], ["pirate-radio"])
+
     async def test_failed_recovery_notify_retries_the_same_message(self):
         await self.report(
             {

@@ -336,6 +336,7 @@ class HomelabFunctionsClient:
         balance_usd: float | None = None,
         daily_burn_usd: float | None = None,
         observed_at: str | None = None,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
         """Report a provider credit observation."""
 
@@ -350,6 +351,7 @@ class HomelabFunctionsClient:
                 "balance_usd": balance_usd,
                 "daily_burn_usd": daily_burn_usd,
                 "observed_at": observed_at,
+                "dry_run": dry_run,
             },
         )
 
@@ -789,6 +791,7 @@ def report_credit(
     balance_usd: float | None = None,
     daily_burn_usd: float | None = None,
     observed_at: str | None = None,
+    dry_run: bool = False,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -804,6 +807,7 @@ def report_credit(
         balance_usd=balance_usd,
         daily_burn_usd=daily_burn_usd,
         observed_at=observed_at,
+        dry_run=dry_run,
     )
 
 

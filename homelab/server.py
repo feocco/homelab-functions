@@ -1757,6 +1757,8 @@ async def deliver_credit_report(app: web.Application, report) -> dict[str, Any]:
 
 
 async def _deliver_credit_report(app: web.Application, report) -> dict[str, Any]:
+    if report.dry_run:
+        return _preview_credit_report(app, report)
     ledger = app[LEDGER_KEY]
     with ledger.immediate() as connection:
         previous = ledger.load_credit_snapshot(connection, report.provider)
@@ -1781,15 +1783,42 @@ async def _deliver_credit_report(app: web.Application, report) -> dict[str, Any]
     )
 
 
-async def _send_credit_push(app: web.Application, push: CreditPush) -> int:
-    config = app[CONFIG_KEY]
-    notification = {
+def _credit_notification(push: CreditPush) -> dict[str, Any]:
+    return {
         "title": push.title,
         "message": push.message,
         "tag": push.tag,
         "group": push.group,
         "buttons": [dict(button) for button in push.buttons],
     }
+
+
+def _preview_credit_report(app: web.Application, report) -> dict[str, Any]:
+    previous = app[LEDGER_KEY].read_credit_snapshot(report.provider)
+    reduction = reduce_credit_state(previous, report)
+    payload = reduction_payload(
+        report,
+        reduction,
+        pushed=False,
+        notification_id=None,
+    )
+    payload["dry_run"] = True
+    if reduction.push is None:
+        payload["push"] = None
+        payload["service_data"] = None
+        payload["notify_service"] = None
+        return payload
+    notification = _credit_notification(reduction.push)
+    service_data = build_service_data(validate_notification_payload(notification))
+    payload["push"] = notification
+    payload["service_data"] = service_data
+    payload["notify_service"] = app[CONFIG_KEY].ha_notify_joe_service
+    return payload
+
+
+async def _send_credit_push(app: web.Application, push: CreditPush) -> int:
+    config = app[CONFIG_KEY]
+    notification = _credit_notification(push)
     validated = validate_notification_payload(notification)
     service_data = build_service_data(validated)
     context_id = await app[HA_CLIENT_KEY].send_notification(

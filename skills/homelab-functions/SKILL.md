@@ -90,7 +90,7 @@ Use `send_catchup` to speak the latest status with Grok and notify Joe. Tapping 
 
 ## Report a credit observation
 
-Use `report_credit` when a service sees an error, a success, or a balance from xAI, X, OpenAI, or Cursor. Pass the provider, the service name, and the kind. Include the HTTP status and a redacted body for errors. The broker classifies credit outages, remembers one state per provider, and alerts Joe once per change. These actions only detect and alert. They do not buy credits.
+Use `report_credit` when a service sees an error, a success, or a balance from xAI, X, OpenAI, or Cursor. Pass the provider, the service name, and the kind. Include the HTTP status and a redacted body for errors. The broker classifies credit outages, remembers one state per provider, and alerts Joe once per change. These actions only detect and alert. They do not buy credits. Set `dry_run` to true to classify and render the push, including the Home Assistant `service_data`, without calling Home Assistant or writing the ledger.
 
 ## Read credit status
 

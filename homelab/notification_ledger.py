@@ -72,6 +72,15 @@ class NotificationLedger:
             )
             self._apply_migrations(connection)
 
+    def read_credit_snapshot(self, provider: str) -> CreditSnapshot:
+        uri = f"{Path(self.path).resolve().as_uri()}?mode=ro"
+        connection = sqlite3.connect(uri, uri=True)
+        connection.row_factory = sqlite3.Row
+        try:
+            return self.load_credit_snapshot(connection, provider)
+        finally:
+            connection.close()
+
     def load_credit_snapshot(self, connection: sqlite3.Connection, provider: str) -> CreditSnapshot:
         row = connection.execute(
             "SELECT * FROM credit_provider_state WHERE provider = ?",

@@ -103,6 +103,7 @@ EXAMPLE_VALUES: Mapping[str, Any] = {
     "balance_usd": 3.4,
     "daily_burn_usd": 1.6,
     "observed_at": "2026-11-20T15:04:00+00:00",
+    "dry_run": False,
 }
 _FALLBACK_BY_TYPE: Mapping[str, Any] = {
     "string": "example",
