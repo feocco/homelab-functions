@@ -1,7 +1,14 @@
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
+SELECTOR = ROOT / "scripts" / "select-image-tags"
+IMAGE = "ghcr.io/feocco/homelab-functions"
+TIP = "a" * 40
+OLDER = "b" * 40
 
 
 def indented_block(document: str, marker: str) -> list[str]:
@@ -22,10 +29,94 @@ def run_lines(job: list[str]) -> list[str]:
     return [line.strip() for line in job if line.strip().startswith("run:")]
 
 
+def _select(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SELECTOR)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def _event(**overrides: str) -> dict[str, str]:
+    env = {
+        "EVENT_NAME": "workflow_run",
+        "TESTS_CONCLUSION": "success",
+        "TESTS_EVENT": "push",
+        "TESTS_HEAD_BRANCH": "main",
+        "BUILD_SHA": TIP,
+        "DEFAULT_BRANCH_SHA": TIP,
+        "REF": "refs/heads/main",
+        "IMAGE_NAME": IMAGE,
+    }
+    env.update(overrides)
+    return env
+
+
+@pytest.mark.parametrize(
+    ("env", "code", "tags"),
+    [
+        pytest.param(_event(), 0, {f"{IMAGE}:{TIP}", f"{IMAGE}:latest"}, id="current-main"),
+        pytest.param(
+            _event(BUILD_SHA=OLDER),
+            0,
+            {f"{IMAGE}:{OLDER}"},
+            id="older-green-main-does-not-move-latest",
+        ),
+        pytest.param(
+            _event(EVENT_NAME="workflow_dispatch"),
+            0,
+            {f"{IMAGE}:{TIP}", f"{IMAGE}:latest"},
+            id="manual-main",
+        ),
+        pytest.param(
+            _event(
+                EVENT_NAME="workflow_dispatch", REF="refs/heads/probe/latest-gate", BUILD_SHA=OLDER
+            ),
+            0,
+            {f"{IMAGE}:{OLDER}"},
+            id="manual-other-ref-does-not-move-latest",
+        ),
+        *[
+            pytest.param(_event(TESTS_CONCLUSION=conclusion), 2, set(), id=conclusion or "missing")
+            for conclusion in ("failure", "cancelled", "skipped", "")
+        ],
+        pytest.param(_event(TESTS_EVENT="pull_request"), 2, set(), id="pull-request"),
+        pytest.param(_event(TESTS_HEAD_BRANCH="feature"), 2, set(), id="push-not-main"),
+        pytest.param(
+            _event(EVENT_NAME="workflow_dispatch", TESTS_CONCLUSION="failure"),
+            2,
+            set(),
+            id="manual-failure",
+        ),
+        pytest.param(
+            _event(EVENT_NAME="workflow_dispatch", TESTS_CONCLUSION="skipped"),
+            2,
+            set(),
+            id="manual-skipped",
+        ),
+        pytest.param(_event(BUILD_SHA=""), 2, set(), id="missing-commit"),
+        pytest.param(_event(EVENT_NAME="push"), 2, set(), id="raw-push"),
+    ],
+)
+def test_image_tags_follow_the_tests_result(env: dict[str, str], code: int, tags: set[str]) -> None:
+    result = _select(env)
+    assert result.returncode == code
+    assert set(result.stdout.splitlines()) == tags
+    if code != 0:
+        assert result.stdout == ""
+
+
 def test_pull_request_workflow_is_read_only_and_runs_the_suite():
     workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 
-    assert indented_block(workflow, "on:") == ["  pull_request:"]
+    assert indented_block(workflow, "on:") == [
+        "  pull_request:",
+        "  push:",
+        "    branches: [main]",
+        "  workflow_call:",
+    ]
     assert indented_block(workflow, "permissions:") == ["  contents: read"]
     test_job = indented_block(workflow, "  test:")
     assert "    runs-on: ubuntu-latest" in test_job
@@ -61,14 +152,37 @@ def test_verify_lists_every_ci_job():
     assert result.stdout.split() == ["test", "lint", "migration-guard"]
 
 
-def test_container_registry_write_permission_is_build_job_scoped():
+def test_container_registry_write_permission_is_publish_job_scoped():
     workflow = (ROOT / ".github/workflows/container.yml").read_text(encoding="utf-8")
     assert indented_block(workflow, "permissions:") == ["  contents: read"]
-    build_job = indented_block(workflow, "  build:")
-    permissions_at = build_job.index("    permissions:")
-    assert build_job[permissions_at + 1 : permissions_at + 3] == [
+    publish_job = indented_block(workflow, "  publish:")
+    permissions_at = publish_job.index("    permissions:")
+    assert publish_job[permissions_at + 1 : permissions_at + 3] == [
         "      contents: read",
         "      packages: write",
     ]
-    assert "      packages: write" in build_job
     assert workflow.count("packages: write") == 1
+
+
+def test_container_publishes_the_tested_sha_only_after_main_tests_succeed():
+    workflow = (ROOT / ".github/workflows/container.yml").read_text(encoding="utf-8")
+    triggers = "\n".join(indented_block(workflow, "on:"))
+    assert "push:" not in triggers
+    assert "workflow_run:" in triggers
+    assert 'workflows: ["Tests"]' in triggers
+    assert "types: [completed]" in triggers
+    assert "workflow_dispatch:" in triggers
+    manual = "\n".join(indented_block(workflow, "  test-before-publish:"))
+    assert "github.event_name == 'workflow_dispatch'" in manual
+    assert "uses: ./.github/workflows/tests.yml" in manual
+    publish = indented_block(workflow, "  publish:")
+    joined = "\n".join(publish)
+    assert "needs: [test-before-publish]" in workflow
+    assert "github.event.workflow_run.conclusion == 'success'" in joined
+    assert "github.event.workflow_run.event == 'push'" in joined
+    assert "github.event.workflow_run.head_branch == 'main'" in joined
+    assert "needs.test-before-publish.result == 'success'" in joined
+    assert "github.event.workflow_run.head_sha" in joined
+    assert "scripts/select-image-tags" in joined
+    assert "tags: ${{ steps.tags.outputs.tags }}" in joined
+    assert ":latest" not in workflow

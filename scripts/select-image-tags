@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Choose GHCR tags for one image publish.
+
+Print the commit tag when Tests succeeded for a push to main, or for a
+manual dispatch. Also print :latest when that push is still the tip of the
+default branch, or when the dispatch ref is main. Any other event, including
+a red, skipped, or cancelled Tests run, prints nothing and exits 2.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+
+class PublishRefused(Exception):
+    pass
+
+
+def select_tags(
+    event_name: str,
+    tests_conclusion: str,
+    tests_event: str,
+    tests_head_branch: str,
+    build_sha: str,
+    default_branch_sha: str,
+    ref: str,
+    image_name: str,
+) -> list[str]:
+    if tests_conclusion != "success":
+        raise PublishRefused("Tests did not succeed")
+    if not build_sha or not image_name:
+        raise PublishRefused("missing image name or commit")
+    sha_tag = f"{image_name}:{build_sha}"
+    latest = f"{image_name}:latest"
+    if event_name == "workflow_run":
+        if tests_event != "push" or tests_head_branch != "main":
+            raise PublishRefused("Tests run was not a push to main")
+        if build_sha == default_branch_sha:
+            return [sha_tag, latest]
+        return [sha_tag]
+    if event_name == "workflow_dispatch":
+        if ref == "refs/heads/main":
+            return [sha_tag, latest]
+        return [sha_tag]
+    raise PublishRefused(f"unsupported event {event_name}")
+
+
+def main() -> int:
+    try:
+        tags = select_tags(
+            os.environ.get("EVENT_NAME", ""),
+            os.environ.get("TESTS_CONCLUSION", ""),
+            os.environ.get("TESTS_EVENT", ""),
+            os.environ.get("TESTS_HEAD_BRANCH", ""),
+            os.environ.get("BUILD_SHA", ""),
+            os.environ.get("DEFAULT_BRANCH_SHA", ""),
+            os.environ.get("REF", ""),
+            os.environ.get("IMAGE_NAME", ""),
+        )
+    except PublishRefused as refused:
+        print(refused, file=sys.stderr)
+        return 2
+    sys.stdout.write("".join(f"{tag}\n" for tag in tags))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
