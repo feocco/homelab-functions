@@ -164,9 +164,160 @@ def test_main_fails_without_label_and_passes_with_it(monkeypatch, capsys):
     assert guard.main(["--base", "origin/main", "--approved"]) == 0
 
 
-def test_workflow_never_honors_a_label_from_before_the_latest_push():
+def test_finding_identity_ignores_line_numbers():
+    first = guard.scan_diff(diff_for("homelab/x.py", "pass", "DROP TABLE t"))[0]
+    shifted = "--- a/homelab/x.py\n+++ b/homelab/x.py\n@@ -20,0 +40,1 @@\n+DROP TABLE t\n"
+    second = guard.scan_diff(shifted)[0]
+    assert guard.finding_identity(first) == guard.finding_identity(second)
+    assert first.line != second.line
+
+
+def test_non_destructive_push_keeps_approval():
+    approved = diff_for("homelab/x.py", "DROP TABLE t")
+    current = diff_for("homelab/x.py", "DROP TABLE t", "x = 1")
+    assert guard.approval_is_valid(approved, current)
+    assert guard.new_destructive_findings(guard.scan_diff(approved), guard.scan_diff(current)) == []
+
+
+def test_new_destructive_line_invalidates_approval():
+    approved = diff_for("homelab/x.py", "DROP TABLE t")
+    current = diff_for("homelab/x.py", "DROP TABLE t", "DELETE FROM t")
+    added = guard.new_destructive_findings(guard.scan_diff(approved), guard.scan_diff(current))
+    assert [item.rule for item in added] == ["DELETE FROM"]
+    assert not guard.approval_is_valid(approved, current)
+
+
+def test_removing_a_destructive_line_keeps_approval():
+    approved = diff_for("homelab/x.py", "DROP TABLE t", "DELETE FROM t")
+    current = diff_for("homelab/x.py", "DROP TABLE t")
+    assert guard.approval_is_valid(approved, current)
+
+
+def test_replacing_a_destructive_line_invalidates_approval():
+    approved = diff_for("homelab/x.py", "DROP TABLE t")
+    current = diff_for("homelab/x.py", "DROP TABLE other")
+    assert not guard.approval_is_valid(approved, current)
+
+
+def test_approval_status_is_valid_when_only_non_destructive_code_changes(monkeypatch, capsys):
+    def fake_diff(base, head):
+        if head == "approval":
+            return diff_for("homelab/x.py", "DROP TABLE t")
+        return diff_for("homelab/x.py", "DROP TABLE t", "x = 1")
+
+    monkeypatch.setattr(guard, "git_diff", fake_diff)
+    assert (
+        guard.main(
+            [
+                "--base",
+                "origin/main",
+                "--head",
+                "HEAD",
+                "--approval-head",
+                "approval",
+                "--approval-status",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out.splitlines()[0] == "valid"
+
+
+def test_approval_status_is_stale_when_a_new_destructive_line_is_added(monkeypatch, capsys):
+    def fake_diff(base, head):
+        if head == "approval":
+            return diff_for("homelab/x.py", "DROP TABLE t")
+        return diff_for("homelab/x.py", "DROP TABLE t", "DELETE FROM t")
+
+    monkeypatch.setattr(guard, "git_diff", fake_diff)
+    assert (
+        guard.main(
+            [
+                "--base",
+                "origin/main",
+                "--head",
+                "HEAD",
+                "--approval-head",
+                "approval",
+                "--approval-status",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "stale"
+    assert any(line.startswith("new:") and "DELETE FROM" in line for line in out)
+
+
+def test_approval_status_is_stale_without_a_bound_sha(capsys):
+    assert guard.main(["--base", "origin/main", "--approval-status"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == "stale"
+
+
+def test_guard_ignores_stale_approved_flag_when_new_lines_appear(monkeypatch, capsys):
+    def fake_diff(base, head):
+        if head == "approval":
+            return diff_for("homelab/x.py", "DROP TABLE t")
+        return diff_for("homelab/x.py", "DROP TABLE t", "DELETE FROM t")
+
+    monkeypatch.setattr(guard, "git_diff", fake_diff)
+    assert (
+        guard.main(
+            [
+                "--base",
+                "origin/main",
+                "--head",
+                "HEAD",
+                "--approval-head",
+                "approval",
+                "--approved",
+            ]
+        )
+        == 1
+    )
+    assert "new destructive" in capsys.readouterr().out
+
+
+def test_guard_honors_approval_after_a_non_destructive_push(monkeypatch, capsys):
+    def fake_diff(base, head):
+        if head == "approval":
+            return diff_for("homelab/x.py", "DROP TABLE t")
+        return diff_for("homelab/x.py", "DROP TABLE t", "x = 1")
+
+    monkeypatch.setattr(guard, "git_diff", fake_diff)
+    assert (
+        guard.main(
+            [
+                "--base",
+                "origin/main",
+                "--head",
+                "HEAD",
+                "--approval-head",
+                "approval",
+                "--approved",
+            ]
+        )
+        == 0
+    )
+    assert "allowed by the approval label" in capsys.readouterr().out
+
+
+def test_approval_comment_round_trip():
+    body = guard.format_approval_comment("abc1234def")
+    assert "eng-gates-destructive-approval" in body
+    assert guard.parse_approval_sha(body) == "abc1234def"
+    assert guard.parse_approval_sha("no marker") is None
+    stacked = body + "\n" + guard.format_approval_comment("9999999aaa")
+    assert guard.parse_approval_sha(stacked) == "9999999aaa"
+
+
+def test_workflow_clears_the_label_only_when_new_destructive_lines_appear():
     workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "migration-guard.yml").read_text()
-    approved = next(line for line in workflow.splitlines() if line.strip().startswith("APPROVED:"))
-    assert "github.event.action != 'synchronize'" in approved
+    assert "github.event.action != 'synchronize'" not in workflow
+    assert "--approval-status" in workflow
+    assert "--approval-head" in workflow
+    assert "--format-approval-comment" in workflow
     assert "--remove-label" in workflow
-    assert "synchronize" in workflow.split("clear-stale-approval:")[1].split("steps:")[0]
+    assert "steps.approval.outputs.approved" in workflow
+    assert "clear-stale-approval:" not in workflow
+    assert "Bind or re-check the approval label" in workflow

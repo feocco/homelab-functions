@@ -8,6 +8,7 @@ files, are major tier and need the destructive-change-approved-by-joe label,
 which a bot never adds. Runtime retention code that runs DELETE FROM trips it
 on purpose: deleting stored rows is the lossy case the rule covers.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -15,6 +16,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 SCANNED_SUFFIXES = (".py", ".sql", ".sh")
 SKIPPED_PREFIXES = ("tests/", "scripts/check-destructive-migrations")
@@ -33,7 +35,13 @@ STATEMENT_RULES = [
     ("DELETE FROM", re.compile(r"\bDELETE\s+FROM\b", _I)),
     ("INSERT OR REPLACE", re.compile(r"\bINSERT\s+OR\s+REPLACE\b", _I)),
     ("REPLACE INTO", re.compile(r"(?<!OR )\bREPLACE\s+INTO\b", _I)),
-    ("ORM DROP", re.compile(r"\bop\.(drop_table|drop_column|rename_table|drop_index)\s*\(|__table__\.drop\s*\(|\.drop_all\s*\(", _I)),
+    (
+        "ORM DROP",
+        re.compile(
+            r"\bop\.(drop_table|drop_column|rename_table|drop_index)\s*\(|__table__\.drop\s*\(|\.drop_all\s*\(",
+            _I,
+        ),
+    ),
 ]
 
 # SQL assembled from pieces: "DROP " + kind, f"DROP {kind}", "DROP %s" % kind.
@@ -44,7 +52,9 @@ STATEMENT_END = re.compile(r";|\"\"\"|'''")
 WHERE = re.compile(r"\bWHERE\b", _I)
 
 # Matched per line: deleting files that look like data.
-FILE_DELETE = re.compile(r"\.unlink\s*\(|\bos\.(remove|unlink)\s*\(|\bshutil\.rmtree\s*\(|\brm\s+-[a-z]*[rf]", _I)
+FILE_DELETE = re.compile(
+    r"\.unlink\s*\(|\bos\.(remove|unlink)\s*\(|\bshutil\.rmtree\s*\(|\brm\s+-[a-z]*[rf]", _I
+)
 DATA_HINT = re.compile(r"\bdb\b|_db\b|\bdb_|data|sqlite|ledger|backup|\.dump\b", _I)
 
 
@@ -54,6 +64,7 @@ class Finding:
     line: int
     rule: str
     text: str
+    matched: str = ""
 
 
 @dataclass
@@ -103,12 +114,20 @@ def added_runs(diff: str) -> list[Run]:
 
 def update_without_where(joined: str) -> int | None:
     for match in UPDATE_SET.finditer(joined):
-        rest = joined[match.end():]
+        rest = joined[match.end() :]
         end = STATEMENT_END.search(rest)
         statement = rest[: end.start()] if end else rest
         if not WHERE.search(statement):
             return match.start()
     return None
+
+
+def statement_core(joined: str, start: int, matched: str) -> str:
+    """Matched keywords plus the next identifier, so DROP TABLE t != DROP TABLE u."""
+    rest = joined[start + len(matched) :]
+    extra = re.match(r"\s+[\w.\"']+", rest)
+    core = matched + (extra.group(0) if extra else "")
+    return re.sub(r"\s+", " ", core).strip()
 
 
 def scan_run(run: Run) -> list[Finding]:
@@ -121,26 +140,38 @@ def scan_run(run: Run) -> list[Finding]:
         starts.append(offset)
         offset += len(line) + 1
 
-    def finding(rule: str, position: int) -> Finding:
+    def finding(rule: str, position: int, matched: str) -> Finding:
         index = max(i for i, start in enumerate(starts) if start <= position)
         snippet = re.sub(r"\s+", " ", joined[position : position + 120]).strip()
-        return Finding(run.path, run.start + index, rule, snippet)
+        core = re.sub(r"\s+", " ", matched).strip()
+        return Finding(run.path, run.start + index, rule, snippet, core)
 
     findings = []
     for rule, pattern in STATEMENT_RULES:
         match = pattern.search(joined)
         if match:
-            findings.append(finding(rule, match.start()))
+            findings.append(
+                finding(rule, match.start(), statement_core(joined, match.start(), match.group(0)))
+            )
     if not any(f.rule == "DROP" for f in findings):
         match = STRING_BUILT_DROP.search(joined)
         if match:
-            findings.append(finding("DROP (string-built)", match.start()))
+            findings.append(
+                finding(
+                    "DROP (string-built)",
+                    match.start(),
+                    statement_core(joined, match.start(), match.group(0)),
+                )
+            )
     position = update_without_where(joined)
     if position is not None:
-        findings.append(finding("UPDATE without WHERE", position))
+        findings.append(finding("UPDATE without WHERE", position, "UPDATE without WHERE"))
     for index, line in enumerate(run.lines):
         if FILE_DELETE.search(line) and DATA_HINT.search(line):
-            findings.append(Finding(run.path, run.start + index, "data file delete", line.strip()))
+            stripped = line.strip()
+            findings.append(
+                Finding(run.path, run.start + index, "data file delete", stripped, stripped)
+            )
     return findings
 
 
@@ -157,22 +188,123 @@ def git_diff(base: str, head: str) -> str:
     ).stdout
 
 
+# Snapshot marker stored on the PR when Joe adds the approval label.
+APPROVAL_MARKER = "eng-gates-destructive-approval"
+_APPROVAL_SHA = re.compile(
+    rf"<!--\s*{re.escape(APPROVAL_MARKER)}\s*sha:\s*([0-9a-f]{{7,40}})\s*-->",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def finding_identity(finding: Finding) -> tuple[str, str, str]:
+    """Identify a destructive line without using its line number.
+
+    A merge or rebase of main can move the same statement. The approval is
+    bound to this identity, not to the head SHA.
+    """
+    core = finding.matched or finding.text
+    return (finding.path, finding.rule, re.sub(r"\s+", " ", core).strip())
+
+
+def new_destructive_findings(approved: list[Finding], current: list[Finding]) -> list[Finding]:
+    """Findings in current that were not present when the label was applied."""
+    approved_ids = {finding_identity(item) for item in approved}
+    return [item for item in current if finding_identity(item) not in approved_ids]
+
+
+def approval_is_valid(approved_diff: str, current_diff: str) -> bool:
+    return not new_destructive_findings(scan_diff(approved_diff), scan_diff(current_diff))
+
+
+def format_approval_comment(sha: str) -> str:
+    return (
+        f"<!-- {APPROVAL_MARKER}\nsha: {sha}\n-->\n"
+        f"Destructive-change approval is bound to commit `{sha}`. "
+        "The label stays if later pushes only touch non-destructive code, "
+        "and is cleared if a push adds new destructive statements."
+    )
+
+
+def parse_approval_sha(body: str) -> str | None:
+    matches = _APPROVAL_SHA.findall(body or "")
+    return matches[-1] if matches else None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--base", required=True)
+    parser.add_argument("--base", help="pull request base SHA or ref")
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--approved", action="store_true", help="the approval label is set")
+    parser.add_argument(
+        "--approval-head",
+        help="commit that was head when the approval label was applied",
+    )
+    parser.add_argument(
+        "--approval-status",
+        action="store_true",
+        help="print 'valid' or 'stale' and added findings; always exit 0",
+    )
+    parser.add_argument(
+        "--format-approval-comment",
+        metavar="SHA",
+        help="print the PR comment that binds approval to SHA",
+    )
+    parser.add_argument(
+        "--parse-approval-comment",
+        metavar="FILE",
+        help="print the bound SHA from a PR comment body",
+    )
     args = parser.parse_args(argv)
 
-    findings = scan_diff(git_diff(args.base, args.head))
+    if args.format_approval_comment:
+        print(format_approval_comment(args.format_approval_comment), end="")
+        return 0
+    if args.parse_approval_comment:
+        body = Path(args.parse_approval_comment).read_text()
+        sha = parse_approval_sha(body)
+        if not sha:
+            return 1
+        print(sha)
+        return 0
+    if not args.base:
+        parser.error("--base is required unless formatting or parsing a comment")
+    if args.approval_status and not args.approval_head:
+        print("stale")
+        print("No approval-head SHA is bound to the label.")
+        return 0
+
+    current_diff = git_diff(args.base, args.head)
+    findings = scan_diff(current_diff)
+    added: list[Finding] = []
+    approved_effective = args.approved
+    if args.approval_head:
+        added = new_destructive_findings(
+            scan_diff(git_diff(args.base, args.approval_head)), findings
+        )
+        # The label only still covers this head when no new destructive lines
+        # appeared after the bound commit.
+        approved_effective = args.approved and not added
+    if args.approval_status:
+        print("stale" if added else "valid")
+        for item in added:
+            print(f"new: {item.path}:{item.line}: {item.rule}: {item.text}")
+        return 0
+
     if not findings:
         print("No destructive schema or data statements added.")
         return 0
-    for f in findings:
-        print(f"{f.path}:{f.line}: {f.rule}: {f.text}")
-    if args.approved:
+    for item in findings:
+        print(f"{item.path}:{item.line}: {item.rule}: {item.text}")
+    if approved_effective:
         print(f"{len(findings)} destructive statement(s) allowed by the approval label.")
         return 0
+    if args.approval_head and added:
+        print(
+            f"{len(added)} new destructive statement(s) since the approval commit "
+            f"{args.approval_head}. This needs a fresh "
+            "destructive-change-approved-by-joe label."
+        )
+        return 1
     print(
         f"{len(findings)} destructive statement(s) found. This is major tier: "
         "it needs a pre-migration backup, a tested restore, and Joe's "

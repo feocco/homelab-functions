@@ -51,7 +51,7 @@ def test_pull_request_workflow_runs_ruff_and_pyright_through_verify():
 def test_migration_guard_runs_through_verify():
     workflow = (ROOT / ".github/workflows/migration-guard.yml").read_text(encoding="utf-8")
     guard_job = indented_block(workflow, "  destructive-migration-guard:")
-    assert run_lines(guard_job) == ["run: scripts/verify --job migration-guard"]
+    assert "run: scripts/verify --job migration-guard" in run_lines(guard_job)
 
 
 def test_verify_lists_every_ci_job():

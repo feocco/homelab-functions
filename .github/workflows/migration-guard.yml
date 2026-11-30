@@ -11,34 +11,82 @@ env:
   APPROVAL_LABEL: destructive-change-approved-by-joe
 
 jobs:
-  clear-stale-approval:
-    name: Clear approval on new commits
-    # Joe's label approves the commits he saw. A new push needs a new label.
-    if: >-
-      github.event.action == 'synchronize' &&
-      contains(github.event.pull_request.labels.*.name, 'destructive-change-approved-by-joe')
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: write
-    steps:
-      - name: Remove the approval label
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
-        run: gh pr edit "${PR}" --repo "${REPO}" --remove-label "${APPROVAL_LABEL}"
-
   destructive-migration-guard:
     name: Destructive migration guard
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
           fetch-depth: 0
+      - name: Bind or re-check the approval label
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          LABEL_PRESENT: ${{ contains(github.event.pull_request.labels.*.name, 'destructive-change-approved-by-joe') }}
+        run: |
+          set -euo pipefail
+          approved=false
+          approval_head=""
+
+          upsert_comment() {
+            local sha="$1"
+            local body_file comment_id
+            body_file="$(mktemp)"
+            scripts/check-destructive-migrations --format-approval-comment "${sha}" >"${body_file}"
+            comment_id="$(gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
+              --jq '[.[] | select(.body | contains("eng-gates-destructive-approval")) | .id] | last' )"
+            if [[ -n "${comment_id}" && "${comment_id}" != "null" ]]; then
+              gh api --method PATCH "repos/${REPO}/issues/comments/${comment_id}" -F "body=@${body_file}" >/dev/null
+            else
+              gh api --method POST "repos/${REPO}/issues/${PR}/comments" -F "body=@${body_file}" >/dev/null
+            fi
+          }
+
+          resolve_sha() {
+            gh api "repos/${REPO}/issues/${PR}/comments" --paginate \
+              --jq '[.[] | select(.body | contains("eng-gates-destructive-approval")) | .body] | join("\n")' \
+              | scripts/check-destructive-migrations --parse-approval-comment /dev/stdin || true
+          }
+
+          if [[ "${EVENT_ACTION}" == "labeled" && "${EVENT_LABEL}" == "${APPROVAL_LABEL}" ]]; then
+            upsert_comment "${HEAD_SHA}"
+            approved=true
+            approval_head="${HEAD_SHA}"
+          elif [[ "${LABEL_PRESENT}" == "true" ]]; then
+            approval_head="$(resolve_sha)"
+            if [[ -z "${approval_head}" ]]; then
+              echo "No approval SHA is bound to the label; clearing it so a later push cannot reuse a pre-snapshot approval."
+              gh pr edit "${PR}" --repo "${REPO}" --remove-label "${APPROVAL_LABEL}"
+            else
+              status="$(scripts/check-destructive-migrations --base "${BASE}" --head HEAD --approval-head "${approval_head}" --approval-status | head -n1)"
+              if [[ "${status}" == "valid" ]]; then
+                approved=true
+                echo "Approval remains valid for ${approval_head}; no new destructive lines."
+              else
+                echo "New destructive lines since ${approval_head}; clearing the approval label."
+                scripts/check-destructive-migrations --base "${BASE}" --head HEAD --approval-head "${approval_head}" --approval-status
+                gh pr edit "${PR}" --repo "${REPO}" --remove-label "${APPROVAL_LABEL}"
+                approved=false
+                approval_head=""
+              fi
+            fi
+          fi
+
+          echo "approved=${approved}" >>"${GITHUB_OUTPUT}"
+          echo "approval-head=${approval_head}" >>"${GITHUB_OUTPUT}"
       - name: No destructive schema or data statements without Joe's label
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          # A synchronize event still carries the old label; never honor it.
-          APPROVED: ${{ github.event.action != 'synchronize' && contains(github.event.pull_request.labels.*.name, 'destructive-change-approved-by-joe') }}
+          APPROVED: ${{ steps.approval.outputs.approved }}
+          APPROVAL_HEAD: ${{ steps.approval.outputs.approval-head }}
         run: scripts/verify --job migration-guard
