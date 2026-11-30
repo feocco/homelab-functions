@@ -1,12 +1,14 @@
 import ast
 import asyncio
 import json
+import os
 import sqlite3
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -15,12 +17,13 @@ from homelab.credits import (
     BODY_LIMIT,
     CreditSnapshot,
     is_credit_error,
+    merge_affected_apps,
     parse_credit_report,
     render_push,
 )
 from homelab.notification_ledger import NotificationLedger
 from homelab.pebble import XaiSpeechTranscriber
-from homelab.server import Config, HomeAssistantError, create_app
+from homelab.server import Config, ConfigError, HomeAssistantError, create_app
 
 
 TOKEN = "credit-token-do-not-leak"
@@ -43,9 +46,13 @@ XAI_OUT_UNKNOWN = (
     "Pirate Radio conversions are paused. Add credits in the xAI console; "
     "I'll tell you when it's working again."
 )
-XAI_LOW = (
+XAI_BALANCE_LOW = (
     "$3.40 left, about 2 days at your recent use ($1.60/day). "
-    "At $0, Pirate Radio conversions pause."
+    "At $0, Pirate Radio, Pebble, and Home Assistant pause."
+)
+XAI_BALANCE_OUT = (
+    "Balance $0.00. Pirate Radio, Pebble, and Home Assistant are paused. "
+    "Add credits in the xAI console; I'll tell you when it's working again."
 )
 XAI_RECOVERED = "Balance $20.00. Pirate Radio conversions resumed."
 XAI_REMINDER = (
@@ -87,11 +94,13 @@ class FakeHomeAssistant:
         return "context-credits"
 
 
-def write_config(tmp: Path) -> Config:
+def write_config(tmp: Path, **overrides) -> Config:
     catalog = tmp / "catalog.json"
     targets = tmp / "targets.json"
     catalog.write_text("{}", encoding="utf-8")
     targets.write_text("{}", encoding="utf-8")
+    if "credit_affected_apps" in overrides:
+        overrides["credit_affected_apps"] = merge_affected_apps(overrides["credit_affected_apps"])
     return Config(
         ha_url="https://example.ui.nabu.casa",
         ha_long_lived_token="ha-token",
@@ -109,6 +118,7 @@ def write_config(tmp: Path) -> Config:
         grok_pebble_work_webhook_key="work-key",
         pebble_ledger_path=str(tmp / "pebble.sqlite3"),
         pebble_audio_dir=str(tmp / "audio"),
+        **overrides,
     )
 
 
@@ -279,7 +289,7 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.push(1)["message"], XAI_REMINDER_THREE)
         self.assertEqual(len(self.fake.calls), 2)
 
-    async def test_balance_zero_after_low_names_every_service_seen(self):
+    async def test_balance_keeps_reporters_and_pushes_affected_apps(self):
         low = await self.report(
             {
                 "provider": "xai",
@@ -293,7 +303,7 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(low.status, 200)
         self.assertEqual((await low.json())["state"], "low")
         self.assertEqual(self.push()["title"], "xAI credits running low")
-        self.assertEqual(self.push()["message"], XAI_LOW)
+        self.assertEqual(self.push()["message"], XAI_BALANCE_LOW)
 
         for service, when in (("pebble", T1), ("home-assistant", T2)):
             response = await self.report(
@@ -317,10 +327,14 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
                 "observed_at": "2026-11-20T15:07:00+00:00",
             }
         )
-        self.assertEqual((await out.json())["push_kind"], "out")
+        out_body = await out.json()
+        self.assertEqual(out_body["push_kind"], "out")
+        self.assertEqual(out_body["services"], ["pirate-radio", "pebble", "home-assistant"])
         self.assertEqual(self.push(1)["title"], "xAI is out of credits")
-        self.assertEqual(self.push(1)["message"], XAI_OUT)
+        self.assertEqual(self.push(1)["message"], XAI_BALANCE_OUT)
         self.assertEqual(len(self.fake.calls), 2)
+        stored = (await (await self.status()).json())["providers"][0]
+        self.assertEqual(stored["services"], ["pirate-radio", "pebble", "home-assistant"])
 
     async def test_balance_report_from_homelab_monitor_names_affected_apps(self):
         preview = await self.report(
@@ -356,10 +370,7 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         exhausted_body = await exhausted_preview.json()
-        exhausted = (
-            "Balance $0.00. Pirate Radio, Pebble, and Home Assistant are paused. "
-            "Add credits in the xAI console; I'll tell you when it's working again."
-        )
+        exhausted = XAI_BALANCE_OUT
         self.assertEqual(exhausted_body["push"]["message"], exhausted)
         self.assertEqual(exhausted_body["services"], ["homelab-monitor"])
         self.assertEqual(self.fake.calls, [])
@@ -401,6 +412,51 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(app, message)
             self.assertNotIn("homelab-monitor", message)
 
+    async def test_config_replaces_one_providers_affected_apps(self):
+        await self.client.close()
+        self.fake = FakeHomeAssistant()
+        self.client = TestClient(
+            TestServer(
+                create_app(
+                    write_config(
+                        Path(self.tmp.name),
+                        credit_affected_apps={"openai": ["Reader"]},
+                    ),
+                    ha_client=self.fake,
+                )
+            )
+        )
+        await self.client.start_server()
+        overridden = await self.report(
+            {
+                "provider": "openai",
+                "service": "homelab-monitor",
+                "kind": "balance",
+                "balance_usd": 0,
+                "observed_at": T0,
+                "dry_run": True,
+            }
+        )
+        body = await overridden.json()
+        self.assertEqual(
+            body["push"]["message"],
+            "Balance $0.00. Reader is paused. Add credits in the OpenAI console; "
+            "I'll tell you when it's working again.",
+        )
+        self.assertEqual(body["services"], ["homelab-monitor"])
+        self.assertEqual(self.fake.calls, [])
+        kept = await self.report(
+            {
+                "provider": "xai",
+                "service": "homelab-monitor",
+                "kind": "balance",
+                "balance_usd": 0,
+                "observed_at": T0,
+                "dry_run": True,
+            }
+        )
+        self.assertEqual((await kept.json())["push"]["message"], XAI_BALANCE_OUT)
+
     async def test_low_hysteresis_and_balance_recovery(self):
         await self.report(
             {
@@ -434,7 +490,10 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         self.assertEqual((await recovered.json())["state"], "ok")
-        self.assertEqual(self.push(1)["message"], "Balance $6.00. Pirate Radio conversions resumed.")
+        self.assertEqual(
+            self.push(1)["message"],
+            "Balance $6.00. Pirate Radio, Pebble, and Home Assistant resumed.",
+        )
 
     async def test_x_floor_is_two_dollars(self):
         at_floor = await self.report(
@@ -459,6 +518,7 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await below.json())["state"], "low")
         self.assertEqual(self.push()["title"], "X credits running low")
+        self.assertEqual(self.push()["message"], "$1.50 left. At $0, Pirate Radio pauses.")
         self.assertEqual(
             self.push()["data"]["actions"],
             [{"title": "Open billing", "action": "URI", "uri": "https://console.x.com"}],
@@ -705,7 +765,7 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((await recovered.json())["state"], "ok")
         self.assertEqual(self.push(1)["title"], "OpenAI credits are back")
-        self.assertEqual(self.push(1)["message"], "Balance $20.00. openai-proxy resumed.")
+        self.assertEqual(self.push(1)["message"], "Balance $20.00. Home Assistant resumed.")
 
     async def test_overlapping_reports_push_once(self):
         await self.client.close()
@@ -917,6 +977,59 @@ class ClassifierTests(unittest.TestCase):
             ),
         )
         self.assertIn("Home Assistant Grok voice is paused, and homelab-monitor will fail.", mixed.message)
+
+
+class AffectedAppsConfigTests(unittest.TestCase):
+    def _env(self, **extra: str) -> dict[str, str]:
+        env = {
+            "HA_URL": "https://ha.example",
+            "HA_LONG_LIVED_TOKEN": "ha-long-lived-token",
+            "HA_NOTIFY_JOE_SERVICE": "notify.joe",
+            "HA_NOTIFY_JESS_SERVICE": "notify.jess",
+            "HOMELAB_FUNCTIONS_TOKEN": TOKEN,
+        }
+        env.update(extra)
+        return env
+
+    def test_unset_env_uses_the_default_apps(self):
+        with patch.dict(os.environ, self._env(), clear=True):
+            config = Config.from_env()
+        self.assertEqual(
+            config.credit_affected_apps,
+            {
+                "xai": ("Pirate Radio", "Pebble", "Home Assistant"),
+                "x": ("Pirate Radio",),
+                "openai": ("Home Assistant",),
+                "cursor": ("Pirate Radio",),
+            },
+        )
+
+    def test_env_replaces_one_provider_and_keeps_the_rest(self):
+        raw = json.dumps({"cursor": ["Reader"], "x": []})
+        with patch.dict(os.environ, self._env(CREDIT_AFFECTED_APPS=raw), clear=True):
+            config = Config.from_env()
+        self.assertEqual(config.credit_affected_apps["cursor"], ("Reader",))
+        self.assertEqual(config.credit_affected_apps["x"], ())
+        self.assertEqual(
+            config.credit_affected_apps["xai"],
+            ("Pirate Radio", "Pebble", "Home Assistant"),
+        )
+
+    def test_invalid_env_fails_at_startup(self):
+        cases = (
+            "not-json",
+            "[]",
+            json.dumps({"nope": ["Reader"]}),
+            json.dumps({"xai": "Pirate Radio"}),
+            json.dumps({"openai": ["  "]}),
+        )
+        for raw in cases:
+            with (
+                self.subTest(raw=raw),
+                patch.dict(os.environ, self._env(CREDIT_AFFECTED_APPS=raw), clear=True),
+                self.assertRaises(ConfigError),
+            ):
+                Config.from_env()
 
 
 class MigrationTests(unittest.TestCase):

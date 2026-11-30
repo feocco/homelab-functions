@@ -77,6 +77,12 @@ PROVIDERS = (
     ),
 )
 PROVIDER_BY_ID = {spec.provider: spec for spec in PROVIDERS}
+DEFAULT_AFFECTED_APPS = {
+    "xai": ("Pirate Radio", "Pebble", "Home Assistant"),
+    "x": ("Pirate Radio",),
+    "openai": ("Home Assistant",),
+    "cursor": ("Pirate Radio",),
+}
 
 
 @dataclass(frozen=True)
@@ -176,6 +182,39 @@ def is_credit_error(provider: str, status: int | None, body: str | None) -> bool
     return False
 
 
+def merge_affected_apps(override: Mapping[str, Any] | None = None) -> dict[str, tuple[str, ...]]:
+    """Return the default app lists, replacing each provider named in `override`.
+
+    A missing key keeps that provider's default. An empty list clears it.
+    """
+    resolved = {provider: names for provider, names in DEFAULT_AFFECTED_APPS.items()}
+    if not override:
+        return resolved
+    if not isinstance(override, Mapping):
+        raise TypeError("credit affected apps must be an object")
+    known = ", ".join(PROVIDER_IDS)
+    for provider, names in override.items():
+        if not isinstance(provider, str) or provider not in resolved:
+            raise ValueError(f"Unknown credit provider {provider!r}. Expected one of: {known}")
+        resolved[provider] = _app_names(provider, names)
+    return resolved
+
+
+def _app_names(provider: str, names: Any) -> tuple[str, ...]:
+    if isinstance(names, str) or not isinstance(names, (list, tuple)):
+        raise TypeError(f"credit affected apps for {provider} must be a list of names")
+    cleaned: list[str] = []
+    for name in names:
+        if not isinstance(name, str):
+            raise TypeError(f"credit affected apps for {provider} must be a list of names")
+        if "\n" in name or "\r" in name or not name.strip():
+            raise ValueError(
+                f"credit affected apps for {provider} must be non-empty single-line names"
+            )
+        cleaned.append(name.strip())
+    return tuple(cleaned)
+
+
 def low_line_usd(provider: str, daily_burn_usd: float | None) -> float:
     floor = PROVIDER_BY_ID[provider].low_floor_usd
     if daily_burn_usd is None or daily_burn_usd <= 0:
@@ -224,7 +263,12 @@ def parse_credit_report(payload: Any, *, now: datetime | None = None) -> CreditR
     )
 
 
-def reduce_credit_state(previous: CreditSnapshot, report: CreditReport) -> CreditReduction:
+def reduce_credit_state(
+    previous: CreditSnapshot,
+    report: CreditReport,
+    *,
+    affected_apps: Mapping[str, tuple[str, ...]] | None = None,
+) -> CreditReduction:
     credit_error = report.kind == "error" and is_credit_error(
         report.provider,
         report.status,
@@ -299,6 +343,7 @@ def reduce_credit_state(previous: CreditSnapshot, report: CreditReport) -> Credi
                 balance_usd=balance,
                 daily_burn_usd=burn,
             ),
+            subjects=_balance_subjects(report, affected_apps),
         )
     return CreditReduction(
         snapshot=snapshot,
@@ -310,20 +355,31 @@ def reduce_credit_state(previous: CreditSnapshot, report: CreditReport) -> Credi
     )
 
 
-def render_push(kind: str, snapshot: CreditSnapshot) -> CreditPush:
+def render_push(
+    kind: str,
+    snapshot: CreditSnapshot,
+    *,
+    subjects: tuple[str, ...] | None = None,
+) -> CreditPush:
     spec = PROVIDER_BY_ID[snapshot.provider]
-    described = [_phrase(service) for service in snapshot.services]
-    phrases = [text for text, _plural in described]
-    plurals = [plural for _text, plural in described]
+    if subjects is None:
+        described = [_phrase(service) for service in snapshot.services]
+        phrases = [text for text, _plural in described]
+        plurals = [plural for _text, plural in described]
+        group = False
+    else:
+        phrases = list(subjects)
+        plurals = []
+        group = True
     if kind == "out":
         title = f"{spec.display_name} is out of credits"
-        message = _out_message(spec, snapshot, phrases, plurals, reminder=False)
+        message = _out_message(spec, snapshot, phrases, plurals, reminder=False, group=group)
     elif kind == "reminder":
         title = f"{spec.display_name} is still out of credits"
-        message = _out_message(spec, snapshot, phrases, plurals, reminder=True)
+        message = _out_message(spec, snapshot, phrases, plurals, reminder=True, group=group)
     elif kind == "low":
         title = f"{spec.display_name} credits running low"
-        message = _low_message(snapshot, phrases, plurals)
+        message = _low_message(snapshot, phrases, plurals, group=group)
     elif kind == "recovered":
         title = f"{spec.display_name} credits are back"
         message = _recovered_message(snapshot, phrases)
@@ -501,6 +557,18 @@ def _phrase(service: str) -> tuple[str, bool]:
     return SERVICE_PHRASES.get(service, (service, True))
 
 
+def _balance_subjects(
+    report: CreditReport,
+    affected_apps: Mapping[str, tuple[str, ...]] | None,
+) -> tuple[str, ...] | None:
+    if report.kind != "balance":
+        return None
+    source = DEFAULT_AFFECTED_APPS if affected_apps is None else affected_apps
+    if report.provider in source:
+        return tuple(source[report.provider])
+    return DEFAULT_AFFECTED_APPS.get(report.provider, ())
+
+
 def _out_message(
     spec: ProviderSpec,
     snapshot: CreditSnapshot,
@@ -508,11 +576,12 @@ def _out_message(
     plurals: list[bool],
     *,
     reminder: bool,
+    group: bool = False,
 ) -> str:
     parts: list[str] = []
     if snapshot.balance_usd is not None:
         parts.append(f"Balance {money(snapshot.balance_usd)}. ")
-    parts.append(_out_impact(phrases, plurals))
+    parts.append(_group_paused(phrases) if group else _out_impact(phrases, plurals))
     if reminder and snapshot.error_count > 1:
         parts.append(f"{snapshot.error_count} credit errors since it ran out. ")
     parts.append(spec.closing)
@@ -529,8 +598,23 @@ def _out_impact(phrases: list[str], plurals: list[bool]) -> str:
     return f"{phrases[0]} {verb} paused, and {rest} will fail. "
 
 
-def _low_message(snapshot: CreditSnapshot, phrases: list[str], plurals: list[bool]) -> str:
+def _group_paused(phrases: list[str]) -> str:
+    if not phrases:
+        return ""
+    verb = "is" if len(phrases) == 1 else "are"
+    return f"{_join_phrases(phrases)} {verb} paused. "
+
+
+def _low_message(
+    snapshot: CreditSnapshot,
+    phrases: list[str],
+    plurals: list[bool],
+    *,
+    group: bool = False,
+) -> str:
     balance = 0.0 if snapshot.balance_usd is None else snapshot.balance_usd
+    if group:
+        return _group_low_message(snapshot, phrases, balance)
     joined = _join_phrases(phrases)
     verb = "pause" if len(phrases) != 1 or plurals[0] else "pauses"
     if snapshot.daily_burn_usd is not None and snapshot.daily_burn_usd > 0 and snapshot.balance_usd is not None:
@@ -540,6 +624,20 @@ def _low_message(snapshot: CreditSnapshot, phrases: list[str], plurals: list[boo
             f"At $0, {joined} {verb}."
         )
     return f"{money(balance)} left. At $0, {joined} {verb}."
+
+
+def _group_low_message(snapshot: CreditSnapshot, phrases: list[str], balance: float) -> str:
+    if snapshot.daily_burn_usd is not None and snapshot.daily_burn_usd > 0 and snapshot.balance_usd is not None:
+        prefix = (
+            f"{money(balance)} left, {_pace(balance, snapshot.daily_burn_usd)} "
+            f"at your recent use ({money(snapshot.daily_burn_usd)}/day). "
+        )
+    else:
+        prefix = f"{money(balance)} left. "
+    if not phrases:
+        return prefix.rstrip()
+    verb = "pauses" if len(phrases) == 1 else "pause"
+    return f"{prefix}At $0, {_join_phrases(phrases)} {verb}."
 
 
 def _recovered_message(snapshot: CreditSnapshot, phrases: list[str]) -> str:

@@ -90,7 +90,7 @@ Use `send_catchup` to speak the latest status with Grok and notify Joe. Tapping 
 
 ## Report a credit observation
 
-Use `report_credit` when a service sees an error, a success, or a balance from xAI, X, OpenAI, or Cursor. Pass the provider, the service name, and the kind. Include the HTTP status and a redacted body for errors. The broker classifies credit outages, remembers one state per provider, and alerts Joe once per change. These actions only detect and alert. They do not buy credits. Set `dry_run` to true to classify and render the push, including the Home Assistant `service_data`, without calling Home Assistant or writing the ledger.
+Use `report_credit` when a service sees an error, a success, or a balance from xAI, X, OpenAI, or Cursor. Pass the provider, the service name, and the kind. Include the HTTP status and a redacted body for errors. The broker classifies credit outages, remembers one state per provider, and alerts Joe once per change. These actions only detect and alert. They do not buy credits. Set `dry_run` to true to classify and render the push, including the Home Assistant `service_data`, without calling Home Assistant or writing the ledger. A balance push names the apps configured for that provider, not the service that sent the report. Defaults are Pirate Radio, Pebble, and Home Assistant for xAI, Pirate Radio for X, Home Assistant for OpenAI, and Pirate Radio for Cursor. `CREDIT_AFFECTED_APPS` is a JSON object that replaces the list for each provider it names. The reporting service is still stored on the provider row.
 
 ## Read credit status
 

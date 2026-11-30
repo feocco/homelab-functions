@@ -8,7 +8,7 @@ import os
 import pathlib
 import re
 from functools import wraps
-from dataclasses import dataclass
+from dataclasses import dataclass, field as dataclass_field
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -39,6 +39,7 @@ from .credits import (
     CreditPush,
     credit_status_document,
     format_timestamp,
+    merge_affected_apps,
     parse_credit_report,
     reduce_credit_state,
     reduction_payload,
@@ -159,6 +160,9 @@ class Config:
     catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
     catchup_voice_id: str = "eve"
     proxy_secret: str = ""
+    credit_affected_apps: dict[str, tuple[str, ...]] = dataclass_field(
+        default_factory=lambda: merge_affected_apps(None)
+    )
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -224,6 +228,7 @@ class Config:
             ).rstrip("/"),
             catchup_voice_id=os.environ.get("CATCHUP_VOICE_ID", "eve").strip() or "eve",
             proxy_secret=os.environ.get("HOMELAB_FUNCTIONS_PROXY_SECRET", "").strip(),
+            credit_affected_apps=_credit_affected_apps(os.environ.get("CREDIT_AFFECTED_APPS")),
         )
 
 
@@ -1762,7 +1767,7 @@ async def _deliver_credit_report(app: web.Application, report) -> dict[str, Any]
     ledger = app[LEDGER_KEY]
     with ledger.immediate() as connection:
         previous = ledger.load_credit_snapshot(connection, report.provider)
-        reduction = reduce_credit_state(previous, report)
+        reduction = _credit_reduction(app, previous, report)
         if reduction.persist:
             ledger.save_credit_snapshot(connection, reduction.snapshot)
     notification_id = None
@@ -1793,9 +1798,32 @@ def _credit_notification(push: CreditPush) -> dict[str, Any]:
     }
 
 
+def _credit_reduction(app: web.Application, previous, report):
+    return reduce_credit_state(
+        previous,
+        report,
+        affected_apps=app[CONFIG_KEY].credit_affected_apps,
+    )
+
+
+def _credit_affected_apps(raw: str | None) -> dict[str, tuple[str, ...]]:
+    if raw is None or not raw.strip():
+        return merge_affected_apps(None)
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError("CREDIT_AFFECTED_APPS must be a JSON object") from exc
+    if not isinstance(parsed, dict):
+        raise ConfigError("CREDIT_AFFECTED_APPS must be a JSON object")
+    try:
+        return merge_affected_apps(parsed)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def _preview_credit_report(app: web.Application, report) -> dict[str, Any]:
     previous = app[LEDGER_KEY].read_credit_snapshot(report.provider)
-    reduction = reduce_credit_state(previous, report)
+    reduction = _credit_reduction(app, previous, report)
     payload = reduction_payload(
         report,
         reduction,
