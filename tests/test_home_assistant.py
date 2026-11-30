@@ -1,10 +1,15 @@
+from __future__ import annotations
+
 import asyncio
+import logging
 import os
 import unittest
-from typing import cast
+from typing import Any, Self, cast
 from unittest.mock import patch
 
-from aiohttp import ClientWebSocketResponse
+from aiohttp import ClientConnectorError, ClientWebSocketResponse
+from aiohttp.client_reqrep import ConnectionKey
+from homelab.action_recorder import NotificationActionRecorder
 from homelab.home_assistant import (
     HomeAssistantConfig,
     HomeAssistantError,
@@ -157,11 +162,15 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
         client = self.make_client()
 
         with (
-            patch("homelab.home_assistant.ClientSession", return_value=session),
+            patch("homelab.home_assistant.ClientSession", return_value=session) as session_cls,
             self.assertRaisesRegex(RuntimeError, "connect failed"),
         ):
             await client.connect()
 
+        timeout = session_cls.call_args.kwargs["timeout"]
+        self.assertEqual(timeout.total, client.config.request_timeout_seconds)
+        self.assertEqual(timeout.connect, client.config.request_timeout_seconds)
+        self.assertEqual(timeout.sock_connect, client.config.request_timeout_seconds)
         self.assertTrue(session.closed)
         self.assertIsNone(client._session)
         self.assertIsNone(client._ws)
@@ -232,3 +241,140 @@ class HomeAssistantWebSocketClientTests(unittest.IsolatedAsyncioTestCase):
             await future,
             {"id": 1, "success": True, "result": {"ok": True}},
         )
+
+
+HOST = "sensitive-host"
+TOKEN = "sensitive-token"
+
+
+def connector_error() -> ClientConnectorError:
+    key = ConnectionKey(
+        host=HOST,
+        port=8123,
+        is_ssl=True,
+        ssl=True,
+        proxy=None,
+        proxy_auth=None,
+        proxy_headers_hash=None,
+    )
+    return ClientConnectorError(key, OSError(111, f"Connect call failed token={TOKEN}"))
+
+
+class ScriptedHomeAssistant:
+    """Context-manager double for the action recorder reconnect loop."""
+
+    def __init__(self, *, fail: set[int], hang: set[int], stop_at: int) -> None:
+        self.fail = fail
+        self.hang = hang
+        self.stop_at = stop_at
+        self.attempts = 0
+        self.subscribed = 0
+        self.exited = 0
+
+    def factory(self, _config: HomeAssistantConfig) -> ScriptedHomeAssistant:
+        self.attempts += 1
+        return self
+
+    async def __aenter__(self) -> Self:
+        if self.attempts in self.hang:
+            await asyncio.Future()
+        if self.attempts in self.fail:
+            raise connector_error()
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.exited += 1
+
+    def add_event_handler(self, _handler: object) -> None:
+        return None
+
+    async def subscribe_events(self, _event_type: str) -> None:
+        self.subscribed += 1
+
+    async def wait_closed(self) -> None:
+        if self.attempts >= self.stop_at:
+            raise asyncio.CancelledError
+
+
+class NotificationActionRecorderReconnectTests(unittest.IsolatedAsyncioTestCase):
+    def recorder(
+        self,
+        script: ScriptedHomeAssistant,
+        *,
+        initial: float,
+        cap: float,
+        timeout: float,
+        pauses: list[tuple[float, bool, str]],
+    ) -> NotificationActionRecorder:
+        async def sleep(seconds: float) -> None:
+            pauses.append((seconds, recorder.connected, recorder.last_error))
+
+        recorder = NotificationActionRecorder(
+            cast(NotificationLedger, object()),
+            HomeAssistantConfig(
+                ha_url="https://ha.invalid",
+                ha_long_lived_token="not-a-real-token",
+                request_timeout_seconds=timeout,
+            ),
+            client_factory=cast(Any, script.factory),
+            reconnect_delay_seconds=initial,
+            reconnect_max_delay_seconds=cap,
+            sleep=sleep,
+        )
+        return recorder
+
+    async def test_failed_connect_schedules_another_attempt_without_error_per_retry(self):
+        script = ScriptedHomeAssistant(fail={1, 2, 4}, hang=set(), stop_at=5)
+        pauses: list[tuple[float, bool, str]] = []
+        recorder = self.recorder(script, initial=0.5, cap=1.0, timeout=30, pauses=pauses)
+
+        with (
+            self.assertNoLogs("asyncio", level="ERROR"),
+            self.assertLogs("homelab.action_recorder", level="DEBUG") as logs,
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await recorder.run_forever()
+
+        self.assertEqual(script.attempts, 5)
+        self.assertEqual(script.subscribed, 2)
+        self.assertEqual(
+            pauses,
+            [
+                (0.5, False, "connect_failed"),
+                (1.0, False, "connect_failed"),
+                (0.5, False, "connect_failed"),
+            ],
+        )
+        self.assertEqual(recorder.last_error, "")
+        self.assertFalse(recorder.connected)
+        warnings = [record for record in logs.records if record.levelno == logging.WARNING]
+        errors = [record for record in logs.records if record.levelno >= logging.ERROR]
+        self.assertEqual(len(warnings), 2)
+        self.assertEqual(errors, [])
+        rendered = " ".join(record.getMessage() for record in logs.records)
+        self.assertNotIn(HOST, rendered)
+        self.assertNotIn(TOKEN, rendered)
+        self.assertNotIn(HOST, recorder.last_error)
+        for record in logs.records:
+            self.assertIsNone(record.exc_info)
+        self.assertIn("connect_failed", warnings[0].getMessage())
+        self.assertNotIn("ERROR", warnings[0].getMessage())
+
+    async def test_hung_connect_schedules_another_attempt_and_recovers(self):
+        script = ScriptedHomeAssistant(fail=set(), hang={1}, stop_at=2)
+        pauses: list[tuple[float, bool, str]] = []
+        recorder = self.recorder(script, initial=0.25, cap=0.25, timeout=0.05, pauses=pauses)
+
+        with (
+            self.assertNoLogs("asyncio", level="ERROR"),
+            self.assertLogs("homelab.action_recorder", level="WARNING") as logs,
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await recorder.run_forever()
+
+        self.assertEqual(script.attempts, 2)
+        self.assertEqual(script.subscribed, 1)
+        self.assertEqual(pauses, [(0.25, False, "connect_failed")])
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(logs.records[0].levelno, logging.WARNING)
+        self.assertNotIn(HOST, logs.records[0].getMessage())
