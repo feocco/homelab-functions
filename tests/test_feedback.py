@@ -20,6 +20,7 @@ from homelab.feedback import (
     apply_notification_actions,
     approve_button,
     default_approval_tag,
+    deliver_feedback,
     device_who,
     feedback_button,
     is_approve_action,
@@ -797,6 +798,84 @@ class RecorderFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["notifications"][0]["feedback"][0]["text"], "from the phone")
         self.assertEqual(posts[0]["type"], "homelab.notification_feedback.v1")
         self.assertEqual(posts[0]["text"], "from the phone")
+
+
+class FeedbackWebhookLogTests(unittest.IsolatedAsyncioTestCase):
+    async def _deliver(self, *, url=WEBHOOK_URL, key=WEBHOOK_KEY, poster=None):
+        async def sleep(_seconds):
+            return None
+
+        async def ok_poster(_url, _key, _payload, _timeout):
+            return 204
+
+        return await deliver_feedback(
+            url=url,
+            key=key,
+            record={
+                "id": 7,
+                "kind": "ui",
+                "service": "reader",
+                "text": "logged safely",
+                "created_at": "2026-11-30T02:13:34+00:00",
+                "source": "api",
+            },
+            poster=poster or ok_poster,
+            sleep=sleep,
+            timeout=1,
+        )
+
+    def _webhook_records(self, captured):
+        return [record for record in captured.records if "feedback webhook" in record.getMessage()]
+
+    async def test_delivered_webhook_is_debug_and_omits_the_error_token(self):
+        logger = logging.getLogger("homelab-functions")
+        previous = logger.level
+        logger.setLevel(logging.INFO)
+        self.addCleanup(logger.setLevel, previous)
+        with self.assertNoLogs("homelab-functions", level=logging.INFO):
+            quiet = await self._deliver()
+        self.assertEqual(quiet["status"], "delivered")
+        self.assertEqual(quiet["attempts"], 1)
+        self.assertEqual(quiet["last_error"], "")
+
+        with self.assertLogs("homelab-functions", level=logging.DEBUG) as captured:
+            delivery = await self._deliver()
+        records = self._webhook_records(captured)
+        self.assertEqual(len(records), 1)
+        rendered = f"{records[0].levelname}:{records[0].name}:{records[0].getMessage()}"
+        self.assertEqual(records[0].levelno, logging.DEBUG)
+        self.assertEqual(delivery["status"], "delivered")
+        self.assertIn("feedback_id=7", rendered)
+        self.assertIn("status=delivered", rendered)
+        self.assertIn("attempts=1", rendered)
+        self.assertNotIn("error", rendered.lower())
+
+    async def test_failed_webhook_stays_a_warning_with_the_reason(self):
+        async def fail_poster(_url, _key, _payload, _timeout):
+            return 503
+
+        with self.assertLogs("homelab-functions", level=logging.DEBUG) as captured:
+            delivery = await self._deliver(poster=fail_poster)
+        records = self._webhook_records(captured)
+        self.assertEqual(delivery["status"], "failed")
+        self.assertEqual(delivery["attempts"], 3)
+        self.assertEqual(delivery["last_error"], "http_503")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].levelno, logging.WARNING)
+        self.assertIn("status=failed", records[0].getMessage())
+        self.assertIn("error=http_503", records[0].getMessage())
+
+    async def test_not_configured_webhook_stays_a_warning(self):
+        with self.assertLogs("homelab-functions", level=logging.DEBUG) as captured:
+            delivery = await self._deliver(url="", key="")
+        records = self._webhook_records(captured)
+        self.assertEqual(delivery["status"], "not_configured")
+        self.assertEqual(delivery["attempts"], 0)
+        self.assertEqual(delivery["last_error"], "")
+        self.assertEqual(len(records), 1)
+        self.assertGreaterEqual(records[0].levelno, logging.WARNING)
+        self.assertIn("status=not_configured", records[0].getMessage())
+        self.assertIn("error=", records[0].getMessage())
 
 
 class ApprovalHelperTests(unittest.TestCase):

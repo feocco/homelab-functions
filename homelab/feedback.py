@@ -260,12 +260,25 @@ async def deliver_feedback(
 
 
 def _log_delivery(feedback_id: int, delivery: dict[str, Any]) -> None:
-    LOGGER.info(
+    status = delivery["status"]
+    attempts = delivery["attempts"]
+    last_error = delivery.get("last_error") or ""
+    if status == "delivered" and not last_error:
+        # An empty error= field is matched as an application error. A delivered
+        # webhook has no failure reason, so the success line omits that token.
+        LOGGER.debug(
+            "feedback webhook feedback_id=%s status=%s attempts=%s",
+            feedback_id,
+            status,
+            attempts,
+        )
+        return
+    LOGGER.warning(
         "feedback webhook feedback_id=%s status=%s attempts=%s error=%s",
         feedback_id,
-        delivery["status"],
-        delivery["attempts"],
-        delivery.get("last_error") or "",
+        status,
+        attempts,
+        last_error,
     )
 
 
