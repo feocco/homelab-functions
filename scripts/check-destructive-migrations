@@ -268,6 +268,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not args.base:
         parser.error("--base is required unless formatting or parsing a comment")
+    if args.approval_status and not args.approval_head:
+        print("stale")
+        print("No approval-head SHA is bound to the label.")
+        return 0
 
     current_diff = git_diff(args.base, args.head)
     findings = scan_diff(current_diff)
@@ -281,10 +285,6 @@ def main(argv: list[str] | None = None) -> int:
         # appeared after the bound commit.
         approved_effective = args.approved and not added
     if args.approval_status:
-        if not args.approval_head:
-            print("stale")
-            print("No approval-head SHA is bound to the label.")
-            return 0
         print("stale" if added else "valid")
         for item in added:
             print(f"new: {item.path}:{item.line}: {item.rule}: {item.text}")
