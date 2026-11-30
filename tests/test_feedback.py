@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import unittest
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
+from homelab import notify_jess, notify_joe
 from homelab.feedback import (
     APPROVE_TEXT,
     FEEDBACK_WEBHOOK_KEY_ENV,
@@ -153,6 +155,52 @@ class FeedbackApiTests(AioHTTPTestCase):
             headers=self.auth(),
         )
         self.assertEqual((await recorded.json())["notification_id"], sent_id)
+
+    def broker_base(self) -> str:
+        return str(self.client.make_url("")).rstrip("/")
+
+    async def notify_with_client(self, notify, **kwargs):
+        return await asyncio.to_thread(
+            notify,
+            kwargs.pop("title", "Plant status"),
+            kwargs.pop("message", "Ficus needs water."),
+            service_url=self.broker_base(),
+            token=TOKEN,
+            **kwargs,
+        )
+
+    async def test_three_caller_actions_and_default_feedback_are_delivered(self):
+        buttons = [
+            {"title": "Snooze issue", "action": "URI", "uri": "https://logs.example.test/issue"},
+            {"title": "Snooze service", "action": "URI", "uri": "https://logs.example.test/service"},
+            {"title": "Snooze all", "action": "URI", "uri": "https://logs.example.test/all"},
+        ]
+        for notify in (notify_joe, notify_jess):
+            self.ha.calls.clear()
+            result = await self.notify_with_client(notify, buttons=buttons)
+            actions = self.ha.calls[0]["service_data"]["data"]["actions"]
+            self.assertEqual(result["status"], "sent")
+            self.assertEqual(actions, buttons)
+
+    async def test_omitted_feedback_still_adds_reply_when_a_slot_is_free(self):
+        buttons = [{"title": "Open", "action": "OPEN"}]
+        result = await self.notify_with_client(notify_joe, buttons=buttons)
+        actions = self.ha.calls[0]["service_data"]["data"]["actions"]
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(actions[0], {"title": "Open", "action": "OPEN"})
+        self.assertEqual(actions[1]["title"], "Reply")
+        self.assertEqual(actions[1]["behavior"], "textInput")
+        self.assertEqual(
+            actions[1]["action"],
+            feedback_button(result["notification_id"])["action"],
+        )
+
+    async def test_explicit_feedback_false_keeps_only_caller_actions(self):
+        buttons = [{"title": "Open", "action": "OPEN"}]
+        result = await self.notify_with_client(notify_joe, buttons=buttons, feedback=False)
+        actions = self.ha.calls[0]["service_data"]["data"]["actions"]
+        self.assertEqual(result["status"], "sent")
+        self.assertEqual(actions, buttons)
 
     async def test_opt_out_omits_the_reply_action(self):
         response = await self.notify(feedback=False, buttons=[{"title": "Open", "action": "OPEN"}])
