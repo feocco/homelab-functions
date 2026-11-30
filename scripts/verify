@@ -75,6 +75,9 @@ job_migration_guard() {
   if [[ "${GITHUB_ACTIONS:-}" == "true" && "${APPROVED:-}" == "true" ]]; then
     args+=(--approved)
   fi
+  if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${APPROVAL_HEAD:-}" ]]; then
+    args+=(--approval-head "${APPROVAL_HEAD}")
+  fi
   python3 scripts/check-destructive-migrations "${args[@]}"
 }
 
