@@ -221,6 +221,8 @@ The broker sends the push itself through the Home Assistant notify client. `dry_
 
 Each provider is `ok`, `low`, or `out`. The low line is the larger of the provider floor and three days of the latest daily burn. xAI, OpenAI, and Cursor use a $5 floor. X uses $2. A balance at or below zero, or a classified credit error, moves the provider to `out`. A balance below the low line moves it to `low`. It returns to `ok` when the balance reaches the low line plus $1, or when a success arrives while the provider is `out`. Joe gets one push on each state change. A later report at least 24 hours after the last out push sends one reminder. The group is `api-credits` and the tag is `api-credits-<provider>`. The only button is Open billing.
 
+A balance report names the apps that depend on the provider. Defaults are Pirate Radio, Pebble, and Home Assistant for xAI, Pirate Radio for X, Home Assistant for OpenAI, and Pirate Radio for Cursor. `CREDIT_AFFECTED_APPS` is a JSON object. Each key replaces that provider's list. `Config.credit_affected_apps` does the same for a process that builds config in code. The reporting service stays in `credit_provider_state.services_json` and in the status `services` field. Error and success pushes still describe those recorded services.
+
 Migration 1 adds `credit_provider_state` to the existing notification ledger file on process start. A second open does not insert another `schema_migrations` row.
 
 ## Security model
