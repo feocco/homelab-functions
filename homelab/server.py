@@ -385,18 +385,18 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
         if normalized_buttons:
             raise ValidationError(
                 "approval uses all 3 Home Assistant action slots "
-                "(Approve, Open, Reply); do not pass buttons",
+                "(Approve, Open, Feedback); do not pass buttons",
                 field="buttons",
             )
         if explicit_feedback and not feedback:
             raise ValidationError(
-                "approval keeps the Reply action; do not set feedback to false",
+                "approval keeps the Feedback action; do not set feedback to false",
                 field="feedback",
             )
         feedback = True
     elif not explicit_feedback and len(normalized_buttons) > caller_button_limit(True, normalized_buttons):
         # Existing callers that already use all three action slots keep
-        # working unchanged; they just do not get the default Reply action.
+        # working unchanged; they just do not get the default Feedback action.
         feedback = False
     validated["feedback"] = feedback
     limit = caller_button_limit(feedback, normalized_buttons)

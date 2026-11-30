@@ -1,4 +1,4 @@
-"""Shared feedback intake, notification reply button, and webhook delivery.
+"""Shared feedback intake, notification feedback button, and webhook delivery.
 
 Joe and Jess are notified through Home Assistant companion services, which
 deliver on FCM and accept at most three actions. `behavior: textInput` is the
@@ -88,14 +88,13 @@ def device_who(recipient: str | None) -> str:
 
 
 def feedback_button(notification_id: int) -> dict[str, str]:
-    """Return the default Reply action for one notification id."""
+    """Return the default Feedback action for one notification id."""
 
     return {
-        "title": "Reply",
+        "title": "Feedback",
         "action": feedback_action(notification_id),
         "behavior": "textInput",
         "textInputButtonTitle": "Send",
-        "textInputPlaceholder": "Feedback",
     }
 
 
@@ -133,7 +132,7 @@ def apply_feedback_button(notification: dict[str, Any], notification_id: int) ->
 def apply_notification_actions(
     notification: dict[str, Any], notification_id: int
 ) -> dict[str, Any]:
-    """Attach Reply, or the approval triple, once the ledger has reserved an id."""
+    """Attach Feedback, or the approval triple, once the ledger has reserved an id."""
 
     if not notification.get("approval"):
         return apply_feedback_button(notification, notification_id)

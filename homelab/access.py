@@ -329,10 +329,10 @@ ACCESS_VECTOR = AccessVector(
             summary="Send a mobile notification to Joe",
             description=(
                 "Send a mobile notification through the configured Home Assistant service for Joe. "
-                "A Reply text input is included when feedback is omitted, "
+                "A Feedback text input is included when feedback is omitted, "
                 "unless the caller already sent three actions. "
-                "Set feedback to false to skip Reply. "
-                "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
+                "Set feedback to false to skip Feedback. "
+                "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
             ),
             domain="Notifications",
             parameters=(
@@ -359,10 +359,10 @@ ACCESS_VECTOR = AccessVector(
             summary="Send a mobile notification to Jess",
             description=(
                 "Send a mobile notification through the configured Home Assistant service for Jess. "
-                "A Reply text input is included when feedback is omitted, "
+                "A Feedback text input is included when feedback is omitted, "
                 "unless the caller already sent three actions. "
-                "Set feedback to false to skip Reply. "
-                "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
+                "Set feedback to false to skip Feedback. "
+                "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
             ),
             domain="Notifications",
             parameters=(
