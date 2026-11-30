@@ -55,7 +55,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(request.headers["Authorization"], "Bearer secret")
         self.assertEqual(
             json.loads(request.data.decode("utf-8")),
-            {"title": "Title", "message": "Body", "tag": "tag", "feedback": True},
+            {"title": "Title", "message": "Body", "tag": "tag"},
         )
 
     @patch("homelab.client.urlopen")
@@ -79,9 +79,38 @@ class ClientTests(unittest.TestCase):
                 "title": "Dinner plan",
                 "message": "Please review.",
                 "group": "mealie-planner",
-                "feedback": True,
             },
         )
+
+    @patch("homelab.client.urlopen")
+    def test_sends_feedback_only_when_the_caller_sets_it(self, urlopen):
+        urlopen.return_value = FakeResponse({"status": "sent"})
+        buttons = [{"title": "Open", "action": "OPEN"}]
+
+        notify_joe(
+            "Title",
+            "Body",
+            buttons=buttons,
+            feedback=False,
+            service_url="http://homelab-functions:8080",
+            token="secret",
+        )
+        opted_out = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+
+        notify_joe(
+            "Title",
+            "Body",
+            buttons=buttons,
+            feedback=True,
+            service_url="http://homelab-functions:8080",
+            token="secret",
+        )
+        opted_in = json.loads(urlopen.call_args.args[0].data.decode("utf-8"))
+
+        self.assertEqual(opted_out["feedback"], False)
+        self.assertEqual(opted_in["feedback"], True)
+        self.assertEqual(opted_out["buttons"], buttons)
+        self.assertEqual(opted_in["buttons"], buttons)
 
     @patch("homelab.client.urlopen")
     def test_records_notification_action(self, urlopen):

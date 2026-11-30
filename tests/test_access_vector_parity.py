@@ -111,7 +111,9 @@ CONTRACTS = (
         "summary": "Send a mobile notification to Joe",
         "description": (
             "Send a mobile notification through the configured Home Assistant service for Joe. "
-            "A Reply text input is included unless feedback is false. "
+            "A Reply text input is included when feedback is omitted, "
+            "unless the caller already sent three actions. "
+            "Set feedback to false to skip Reply. "
             "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
         ),
         "domain": "Notifications",
@@ -122,7 +124,7 @@ CONTRACTS = (
             {"name": "group", "location": "body", "required": False, "schema": STRING},
             {"name": "url", "location": "body", "required": False, "schema": STRING},
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
-            {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN, "default": True},
+            {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN},
             {"name": "approval", "location": "body", "required": False, "schema": BOOLEAN},
         ),
         "errors": NOTIFY_ERRORS,
@@ -135,7 +137,9 @@ CONTRACTS = (
         "summary": "Send a mobile notification to Jess",
         "description": (
             "Send a mobile notification through the configured Home Assistant service for Jess. "
-            "A Reply text input is included unless feedback is false. "
+            "A Reply text input is included when feedback is omitted, "
+            "unless the caller already sent three actions. "
+            "Set feedback to false to skip Reply. "
             "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
         ),
         "domain": "Notifications",
@@ -146,7 +150,7 @@ CONTRACTS = (
             {"name": "group", "location": "body", "required": False, "schema": STRING},
             {"name": "url", "location": "body", "required": False, "schema": STRING},
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
-            {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN, "default": True},
+            {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN},
             {"name": "approval", "location": "body", "required": False, "schema": BOOLEAN},
         ),
         "errors": NOTIFY_ERRORS,
@@ -955,7 +959,6 @@ class ClientHelperTests(unittest.TestCase):
                     "group": "joe-group",
                     "url": "https://example.test/joe",
                     "buttons": buttons_joe,
-                    "feedback": True,
                 },
             ),
             (
@@ -980,7 +983,6 @@ class ClientHelperTests(unittest.TestCase):
                     "group": "jess-group",
                     "url": "https://example.test/jess",
                     "buttons": buttons_jess,
-                    "feedback": True,
                 },
             ),
             (
