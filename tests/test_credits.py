@@ -322,6 +322,85 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.push(1)["message"], XAI_OUT)
         self.assertEqual(len(self.fake.calls), 2)
 
+    async def test_balance_report_from_homelab_monitor_names_affected_apps(self):
+        preview = await self.report(
+            {
+                "provider": "xai",
+                "service": "homelab-monitor",
+                "kind": "balance",
+                "balance_usd": 3.4,
+                "observed_at": T0,
+                "dry_run": True,
+            }
+        )
+        self.assertEqual(preview.status, 200)
+        body = await preview.json()
+        low = "$3.40 left. At $0, Pirate Radio, Pebble, and Home Assistant pause."
+        self.assertEqual(body["push"]["message"], low)
+        self.assertEqual(body["service_data"]["message"], low)
+        self.assertNotIn("homelab-monitor", body["push"]["message"])
+        self.assertEqual(body["services"], ["homelab-monitor"])
+        self.assertEqual(self.fake.calls, [])
+        provider = (await (await self.status()).json())["providers"][0]
+        self.assertEqual(provider["state"], "ok")
+        self.assertEqual(provider["services"], [])
+
+        exhausted_preview = await self.report(
+            {
+                "provider": "xai",
+                "service": "homelab-monitor",
+                "kind": "balance",
+                "balance_usd": 0,
+                "observed_at": T1,
+                "dry_run": True,
+            }
+        )
+        exhausted_body = await exhausted_preview.json()
+        exhausted = (
+            "Balance $0.00. Pirate Radio, Pebble, and Home Assistant are paused. "
+            "Add credits in the xAI console; I'll tell you when it's working again."
+        )
+        self.assertEqual(exhausted_body["push"]["message"], exhausted)
+        self.assertEqual(exhausted_body["services"], ["homelab-monitor"])
+        self.assertEqual(self.fake.calls, [])
+
+        sent = await self.report(
+            {
+                "provider": "xai",
+                "service": "homelab-monitor",
+                "kind": "balance",
+                "balance_usd": 0,
+                "observed_at": T1,
+            }
+        )
+        sent_body = await sent.json()
+        self.assertEqual(sent_body["push_kind"], "out")
+        self.assertEqual(sent_body["services"], ["homelab-monitor"])
+        self.assertEqual(self.push()["message"], exhausted)
+        provider = (await (await self.status()).json())["providers"][0]
+        self.assertEqual(provider["state"], "out")
+        self.assertEqual(provider["services"], ["homelab-monitor"])
+
+        others = {
+            "x": "Pirate Radio",
+            "openai": "Home Assistant",
+            "cursor": "Pirate Radio",
+        }
+        for provider_id, app in others.items():
+            response = await self.report(
+                {
+                    "provider": provider_id,
+                    "service": "homelab-monitor",
+                    "kind": "balance",
+                    "balance_usd": 0,
+                    "observed_at": T0,
+                    "dry_run": True,
+                }
+            )
+            message = (await response.json())["push"]["message"]
+            self.assertIn(app, message)
+            self.assertNotIn("homelab-monitor", message)
+
     async def test_low_hysteresis_and_balance_recovery(self):
         await self.report(
             {
