@@ -70,24 +70,23 @@ class HomelabFunctionsClient:
         group: str | None = None,
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
-        feedback: bool = True,
+        feedback: bool | None = None,
         approval: bool | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Joe."""
 
-        return self.call(
-            "notify_joe",
-            {
-                "title": title,
-                "message": message,
-                "tag": tag,
-                "group": group,
-                "url": url,
-                "buttons": buttons,
-                "feedback": feedback,
-                "approval": approval,
-            },
-        )
+        arguments: dict[str, Any] = {
+            "title": title,
+            "message": message,
+            "tag": tag,
+            "group": group,
+            "url": url,
+            "buttons": buttons,
+            "approval": approval,
+        }
+        if feedback is not None:
+            arguments["feedback"] = feedback
+        return self.call("notify_joe", arguments)
 
     def notify_jess(
         self,
@@ -98,24 +97,23 @@ class HomelabFunctionsClient:
         group: str | None = None,
         url: str | None = None,
         buttons: list[dict[str, Any]] | None = None,
-        feedback: bool = True,
+        feedback: bool | None = None,
         approval: bool | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Jess."""
 
-        return self.call(
-            "notify_jess",
-            {
-                "title": title,
-                "message": message,
-                "tag": tag,
-                "group": group,
-                "url": url,
-                "buttons": buttons,
-                "feedback": feedback,
-                "approval": approval,
-            },
-        )
+        arguments: dict[str, Any] = {
+            "title": title,
+            "message": message,
+            "tag": tag,
+            "group": group,
+            "url": url,
+            "buttons": buttons,
+            "approval": approval,
+        }
+        if feedback is not None:
+            arguments["feedback"] = feedback
+        return self.call("notify_jess", arguments)
 
     def list_notifications(
         self,
@@ -498,7 +496,7 @@ def notify_joe(
     group: str | None = None,
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
-    feedback: bool = True,
+    feedback: bool | None = None,
     approval: bool | None = None,
     service_url: str | None = None,
     token: str | None = None,
@@ -526,7 +524,7 @@ def notify_jess(
     group: str | None = None,
     url: str | None = None,
     buttons: list[dict[str, Any]] | None = None,
-    feedback: bool = True,
+    feedback: bool | None = None,
     approval: bool | None = None,
     service_url: str | None = None,
     token: str | None = None,

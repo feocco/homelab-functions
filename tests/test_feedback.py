@@ -172,7 +172,11 @@ class FeedbackApiTests(AioHTTPTestCase):
     async def test_three_caller_actions_and_default_feedback_are_delivered(self):
         buttons = [
             {"title": "Snooze issue", "action": "URI", "uri": "https://logs.example.test/issue"},
-            {"title": "Snooze service", "action": "URI", "uri": "https://logs.example.test/service"},
+            {
+                "title": "Snooze service",
+                "action": "URI",
+                "uri": "https://logs.example.test/service",
+            },
             {"title": "Snooze all", "action": "URI", "uri": "https://logs.example.test/all"},
         ]
         for notify in (notify_joe, notify_jess):

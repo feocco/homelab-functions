@@ -90,10 +90,12 @@ shared:
    action-specific behavior.
 5. Callers read replies with `list_notifications`, or handle the event in
    their own listener and store it with `record_notification_action`.
-6. Unless `feedback` is false, the broker adds one Reply text input. The
-   action is `NOTIFICATION_FEEDBACK::<notification id>`. Companion
-   notifications have three action slots, so a caller can pass two other
-   buttons while feedback is on.
+6. When `feedback` is omitted and the caller sent fewer than three actions,
+   the broker adds one Reply text input. The action is
+   `NOTIFICATION_FEEDBACK::<notification id>`. Three caller actions without
+   `feedback` are kept, and Reply is not added. Set `feedback` to false to
+   skip Reply. An explicit `feedback: true` still leaves room for only two
+   other buttons, and three actions with that flag are rejected.
 7. An approval notification is sent with `sticky: true` and a stable tag
    (the caller's `tag`, or `hf-approval-<id>` when omitted). Its actions are
    Approve (`NOTIFICATION_APPROVE::<notification id>`, no text input), Open

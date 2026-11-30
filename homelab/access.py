@@ -329,7 +329,9 @@ ACCESS_VECTOR = AccessVector(
             summary="Send a mobile notification to Joe",
             description=(
                 "Send a mobile notification through the configured Home Assistant service for Joe. "
-                "A Reply text input is included unless feedback is false. "
+                "A Reply text input is included when feedback is omitted, "
+                "unless the caller already sent three actions. "
+                "Set feedback to false to skip Reply. "
                 "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
             ),
             domain="Notifications",
@@ -340,7 +342,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("group", "body", _STRING),
                 _param("url", "body", _STRING),
                 _param("buttons", "body", _BUTTONS),
-                _param("feedback", "body", _BOOLEAN, default=True),
+                _param("feedback", "body", _BOOLEAN),
                 _param("approval", "body", _BOOLEAN),
             ),
             errors=_documented_errors(
@@ -357,7 +359,9 @@ ACCESS_VECTOR = AccessVector(
             summary="Send a mobile notification to Jess",
             description=(
                 "Send a mobile notification through the configured Home Assistant service for Jess. "
-                "A Reply text input is included unless feedback is false. "
+                "A Reply text input is included when feedback is omitted, "
+                "unless the caller already sent three actions. "
+                "Set feedback to false to skip Reply. "
                 "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
             ),
             domain="Notifications",
@@ -368,7 +372,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("group", "body", _STRING),
                 _param("url", "body", _STRING),
                 _param("buttons", "body", _BUTTONS),
-                _param("feedback", "body", _BOOLEAN, default=True),
+                _param("feedback", "body", _BOOLEAN),
                 _param("approval", "body", _BOOLEAN),
             ),
             errors=_documented_errors(
