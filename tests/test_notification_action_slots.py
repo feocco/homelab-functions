@@ -22,7 +22,7 @@ def attached_reply(feedback: bool | None, button_count: int) -> bool | None:
     Return None when feedback is True and button_count == 3.
     Return True when feedback is None and button_count <= 2.
     Return False when feedback is None and button_count == 3, because the
-    server keeps 3 caller buttons by dropping Reply.
+    server keeps 3 caller buttons by dropping Feedback.
     """
     if button_count > 3:
         return None
@@ -94,7 +94,7 @@ def test_notification_action_slots(
     notified = apply_notification_actions(validated, 1)
     service_data = build_service_data(notified)
     actions = service_data["data"].get("actions", [])
-    reply_present = any(action.get("title") == "Reply" for action in actions)
+    feedback_present = any(action.get("title") == "Feedback" for action in actions)
     assert len(client_buttons) <= 2 or attached is False
     assert len(actions) <= 3
-    assert reply_present == default_reply == attached
+    assert feedback_present == default_reply == attached
