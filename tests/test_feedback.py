@@ -192,8 +192,10 @@ class FeedbackApiTests(AioHTTPTestCase):
         actions = self.ha.calls[0]["service_data"]["data"]["actions"]
         self.assertEqual(result["status"], "sent")
         self.assertEqual(actions[0], {"title": "Open", "action": "OPEN"})
-        self.assertEqual(actions[1]["title"], "Reply")
+        self.assertEqual(actions[1]["title"], "Feedback")
         self.assertEqual(actions[1]["behavior"], "textInput")
+        self.assertEqual(actions[1]["textInputButtonTitle"], "Send")
+        self.assertNotIn("textInputPlaceholder", actions[1])
         self.assertEqual(
             actions[1]["action"],
             feedback_button(result["notification_id"])["action"],

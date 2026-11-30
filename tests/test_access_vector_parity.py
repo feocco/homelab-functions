@@ -111,10 +111,10 @@ CONTRACTS = (
         "summary": "Send a mobile notification to Joe",
         "description": (
             "Send a mobile notification through the configured Home Assistant service for Joe. "
-            "A Reply text input is included when feedback is omitted, "
+            "A Feedback text input is included when feedback is omitted, "
             "unless the caller already sent three actions. "
-            "Set feedback to false to skip Reply. "
-            "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
+            "Set feedback to false to skip Feedback. "
+            "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -137,10 +137,10 @@ CONTRACTS = (
         "summary": "Send a mobile notification to Jess",
         "description": (
             "Send a mobile notification through the configured Home Assistant service for Jess. "
-            "A Reply text input is included when feedback is omitted, "
+            "A Feedback text input is included when feedback is omitted, "
             "unless the caller already sent three actions. "
-            "Set feedback to false to skip Reply. "
-            "Set approval to true and pass url for a sticky Approve, Open, and Reply notification."
+            "Set feedback to false to skip Feedback. "
+            "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -1768,11 +1768,10 @@ class EndToEndTests(unittest.TestCase):
                         "actions": [
                             {"title": "Open", "action": "PARITY_OPEN"},
                             {
-                                "title": "Reply",
+                                "title": "Feedback",
                                 "action": f"NOTIFICATION_FEEDBACK::{joe['notification_id']}",
                                 "behavior": "textInput",
                                 "textInputButtonTitle": "Send",
-                                "textInputPlaceholder": "Feedback",
                             },
                         ],
                     },
@@ -1812,11 +1811,10 @@ class EndToEndTests(unittest.TestCase):
                         "clickAction": "https://example.parity/joe",
                         "actions": [
                             {
-                                "title": "Reply",
+                                "title": "Feedback",
                                 "action": f"NOTIFICATION_FEEDBACK::{joe_mcp['notification_id']}",
                                 "behavior": "textInput",
                                 "textInputButtonTitle": "Send",
-                                "textInputPlaceholder": "Feedback",
                             }
                         ],
                     },

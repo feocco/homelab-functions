@@ -281,7 +281,7 @@ class NotificationLedger:
     def fail_notification(self, notification_id: int) -> None:
         """Keep the reserved row as an audited failed send.
 
-        The row is reserved before the Home Assistant call so the Reply
+        The row is reserved before the Home Assistant call so the Feedback
         action can carry its id. A failed send stays in the ledger as
         `failed` and is never matched to later phone actions.
         """

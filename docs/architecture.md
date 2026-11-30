@@ -78,7 +78,7 @@ shared:
 
 1. A caller sends `notify_joe` or `notify_jess` with a title, message, and
    optional tag, group, URL, and up to three buttons. `approval: true` plus
-   `url` requests the sticky Approve, Open, and Reply shape instead of
+   `url` requests the sticky Approve, Open, and Feedback shape instead of
    caller-supplied buttons.
 2. The server validates the payload, calls the configured Home Assistant
    notify service over WebSocket, and records the notification in the shared
@@ -91,15 +91,15 @@ shared:
 5. Callers read replies with `list_notifications`, or handle the event in
    their own listener and store it with `record_notification_action`.
 6. When `feedback` is omitted and the caller sent fewer than three actions,
-   the broker adds one Reply text input. The action is
+   the broker adds one Feedback text input. The action is
    `NOTIFICATION_FEEDBACK::<notification id>`. Three caller actions without
-   `feedback` are kept, and Reply is not added. Set `feedback` to false to
-   skip Reply. An explicit `feedback: true` still leaves room for only two
+   `feedback` are kept, and Feedback is not added. Set `feedback` to false to
+   skip Feedback. An explicit `feedback: true` still leaves room for only two
    other buttons, and three actions with that flag are rejected.
 7. An approval notification is sent with `sticky: true` and a stable tag
    (the caller's `tag`, or `hf-approval-<id>` when omitted). Its actions are
    Approve (`NOTIFICATION_APPROVE::<notification id>`, no text input), Open
-   (a URI action for `url`), and Reply. Tapping Open or the body does not
+   (a URI action for `url`), and Feedback. Tapping Open or the body does not
    dismiss it. An Approve tap is stored as feedback text `approve` with
    `who` set to `<recipient>/device`, using the same idempotent reply key as
    a typed `approve`, and the broker replaces the notification by tag with
