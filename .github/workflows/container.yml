@@ -1,8 +1,9 @@
 name: Container
 
 on:
-  push:
-    branches: [main]
+  workflow_run:
+    workflows: ["Tests"]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +13,24 @@ env:
   IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/homelab-functions
 
 jobs:
-  build:
+  # A workflow_call does not emit workflow_run, so a manual dispatch has to
+  # run Tests itself. That call does not start a second publish.
+  test-before-publish:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: [test-before-publish]
+    if: >-
+      ${{ !cancelled() &&
+      ((github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main') ||
+      (github.event_name == 'workflow_dispatch' &&
+      needs.test-before-publish.result == 'success')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -20,6 +38,29 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Select tags
+        id: tags
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TESTS_CONCLUSION: ${{ github.event.workflow_run.conclusion || needs.test-before-publish.result }}
+          TESTS_EVENT: ${{ github.event.workflow_run.event }}
+          TESTS_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          DEFAULT_BRANCH_SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          tags="$(python3 scripts/select-image-tags)"
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "${tags}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -36,6 +77,4 @@ jobs:
         with:
           context: .
           push: true
-          tags: |
-            ${{ env.IMAGE_NAME }}:latest
-            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          tags: ${{ steps.tags.outputs.tags }}
