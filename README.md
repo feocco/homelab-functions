@@ -57,6 +57,18 @@ The parity rule and the steps for adding an action are in
 registry, routes, client, MCP tools, docs page, caller matrix, or skill
 drift apart.
 
+## Data
+
+`credit_provider_state` and `schema_migrations` are tables in the notification
+ledger, `NOTIFICATION_LEDGER_PATH` (deployed as `data/notifications.sqlite3`).
+
+| Table | Owner | Retention | Backup |
+| --- | --- | --- | --- |
+| `credit_provider_state` | homelab-functions | indefinite | nightly backup of the ledger file |
+| `schema_migrations` | homelab-functions | indefinite | nightly backup of the ledger file |
+
+The nightly backup already includes this file. Rows are kept indefinitely.
+
 ## Development
 
 ```bash

@@ -284,7 +284,6 @@ class HomelabFunctionsClient:
 
         return self.call("get_workflow_report", {"report_id": report_id})
 
-
     def post_pr_review(
         self,
         repo: str,
@@ -325,6 +324,41 @@ class HomelabFunctionsClient:
         """Speak bot's latest status to Joe's phone as a tap-to-play notification."""
 
         return self.call("send_catchup", {"test": test})
+
+    def report_credit(
+        self,
+        provider: str,
+        service: str,
+        kind: str,
+        *,
+        status: int | None = None,
+        body: str | None = None,
+        balance_usd: float | None = None,
+        daily_burn_usd: float | None = None,
+        observed_at: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Report a provider credit observation."""
+
+        return self.call(
+            "report_credit",
+            {
+                "provider": provider,
+                "service": service,
+                "kind": kind,
+                "status": status,
+                "body": body,
+                "balance_usd": balance_usd,
+                "daily_burn_usd": daily_burn_usd,
+                "observed_at": observed_at,
+                "dry_run": dry_run,
+            },
+        )
+
+    def get_credit_status(self) -> dict[str, Any]:
+        """Return the stored credit state of xAI, X, OpenAI, and Cursor."""
+
+        return self.call("get_credit_status")
 
     def call(self, operation_id: str, arguments: Mapping[str, Any] | None = None) -> Any:
 
@@ -714,7 +748,6 @@ def get_workflow_report(
     return HomelabFunctionsClient(service_url, token, timeout).get_workflow_report(report_id)
 
 
-
 def post_pr_review(
     repo: str,
     pr: int,
@@ -734,6 +767,47 @@ def post_pr_review(
         commit_sha,
         body,
         comments=comments,
+    )
+
+
+def get_credit_status(
+    *,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Return the stored credit state of xAI, X, OpenAI, and Cursor."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).get_credit_status()
+
+
+def report_credit(
+    provider: str,
+    service: str,
+    kind: str,
+    *,
+    status: int | None = None,
+    body: str | None = None,
+    balance_usd: float | None = None,
+    daily_burn_usd: float | None = None,
+    observed_at: str | None = None,
+    dry_run: bool = False,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Report a provider credit observation."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).report_credit(
+        provider,
+        service,
+        kind,
+        status=status,
+        body=body,
+        balance_usd=balance_usd,
+        daily_burn_usd=daily_burn_usd,
+        observed_at=observed_at,
+        dry_run=dry_run,
     )
 
 

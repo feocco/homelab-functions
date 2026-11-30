@@ -81,11 +81,15 @@ class PebbleRequestError(Exception):
         message: str,
         *,
         detail: str | None = None,
+        upstream_status: int | None = None,
+        upstream_body: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.detail = detail
+        self.upstream_status = upstream_status
+        self.upstream_body = upstream_body
 
 
 class WebhookError(Exception):
@@ -603,6 +607,8 @@ class XaiSpeechTranscriber:
                             HTTPStatus.BAD_GATEWAY,
                             "transcription_failed",
                             "Speech-to-text request failed",
+                            upstream_status=response.status,
+                            upstream_body=raw.decode("utf-8", errors="replace")[:500],
                         )
         except PebbleRequestError:
             raise
@@ -684,6 +690,7 @@ async def relay_event(
     forwarder: Any,
     transcriber: Any | None,
     catchup: Any | None = None,
+    on_transcript: Any | None = None,
 ) -> dict[str, Any]:
     """Archive, transcribe, and forward one ring event.
 
@@ -749,6 +756,8 @@ async def relay_event(
             transcribed = await active.transcribe(audio or b"", filename=filename, content_type=content_type)
             transcript_text = transcribed.text
             duration = transcribed.duration_seconds
+            if on_transcript is not None and transcript_text:
+                await on_transcript()
             if clip is not None:
                 archive.set_transcript(clip, transcript_text, "xai-stt")
             if not transcript_text:

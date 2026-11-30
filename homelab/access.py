@@ -14,6 +14,7 @@ class _Missing:
 _MISSING = _Missing()
 _STRING: dict[str, Any] = {"type": "string"}
 _INTEGER: dict[str, Any] = {"type": "integer"}
+_NUMBER: dict[str, Any] = {"type": "number"}
 _OBJECT: dict[str, Any] = {"type": "object"}
 _BOOLEAN: dict[str, Any] = {"type": "boolean"}
 _FEEDBACK_KIND: dict[str, Any] = {"type": "string", "enum": ["notification", "ui", "voice"]}
@@ -33,6 +34,14 @@ _REVIEW_COMMENTS: dict[str, Any] = {
             "body": {"type": "string"},
         },
     },
+}
+_CREDIT_PROVIDER: dict[str, Any] = {
+    "type": "string",
+    "enum": ["xai", "x", "openai", "cursor"],
+}
+_CREDIT_KIND: dict[str, Any] = {
+    "type": "string",
+    "enum": ["error", "success", "balance"],
 }
 _BUTTONS: dict[str, Any] = {
     "type": "array",
@@ -607,6 +616,45 @@ ACCESS_VECTOR = AccessVector(
                 AccessError("504", "Timed out calling Home Assistant"),
             ),
             body_component="CatchupRequest",
+        ),
+        AccessOperation(
+            operation_id="report_credit",
+            method="POST",
+            path="/v1/credits/report",
+            summary="Report a provider credit observation",
+            description=(
+                "Record an error, success, or balance observation and alert Joe "
+                "when the provider credit state changes. Set dry_run to classify "
+                "and render the push without calling Home Assistant or writing the ledger."
+            ),
+            domain="Credits",
+            parameters=(
+                _param("provider", "body", _CREDIT_PROVIDER, required=True),
+                _param("service", "body", _STRING, required=True),
+                _param("kind", "body", _CREDIT_KIND, required=True),
+                _param("status", "body", _INTEGER),
+                _param("body", "body", _STRING),
+                _param("balance_usd", "body", _NUMBER),
+                _param("daily_burn_usd", "body", _NUMBER),
+                _param("observed_at", "body", _STRING),
+                _param("dry_run", "body", _BOOLEAN, default=False),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("502", "Home Assistant rejected the notification request"),
+                AccessError("504", "Timed out calling Home Assistant"),
+            ),
+            body_component="CreditReportRequest",
+        ),
+        AccessOperation(
+            operation_id="get_credit_status",
+            method="GET",
+            path="/v1/credits/status",
+            summary="Return credit state for each provider",
+            description="Return the stored credit state of xAI, X, OpenAI, and Cursor.",
+            domain="Credits",
+            parameters=(),
+            errors=_documented_errors(),
         ),
     )
 )
