@@ -16,6 +16,7 @@ dependencies = [
 [project.optional-dependencies]
 test = [
   "pytest>=8,<9",
+  "hypothesis>=6.170.24,<7",
 ]
 lint = [
   "ruff>=0.17.6,<0.18",
