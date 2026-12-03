@@ -13,7 +13,6 @@ from unittest.mock import patch
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
 from homelab.pebble import (
-    DEFAULT_GROK_PEBBLE_WEBHOOK_URL,
     EVENT_FRESHNESS_WINDOW,
     MAX_AUDIO_BYTES,
     MAX_PEBBLE_BODY_BYTES,
@@ -28,6 +27,7 @@ from homelab.server import Config, create_app
 
 RING = "pebble-ring-token-do-not-log"
 WEBHOOK_KEY = "grok-pebble-webhook-key-do-not-log"
+PERSONAL_WEBHOOK_URL = "https://personal.example/grok-pebble-webhook"
 WORK_WEBHOOK_URL = "https://work.example/grok-pebble-webhook"
 WORK_WEBHOOK_KEY = "grok-pebble-work-webhook-key-do-not-log"
 XAI_KEY = "xai-test-key-do-not-log"
@@ -102,6 +102,7 @@ def make_config(tmp: Path, **overrides) -> Config:
         "homelab_catalog_path": str(tmp / "catalog.json"),
         "homelab_smoke_signal_targets_path": str(tmp / "targets.json"),
         "pebble_ring_token": RING,
+        "grok_pebble_webhook_url": PERSONAL_WEBHOOK_URL,
         "grok_pebble_webhook_key": WEBHOOK_KEY,
         "grok_pebble_work_webhook_url": WORK_WEBHOOK_URL,
         "grok_pebble_work_webhook_key": WORK_WEBHOOK_KEY,
@@ -135,7 +136,7 @@ class BearerCompareTests(unittest.TestCase):
 
 
 class ConfigDefaultTests(unittest.TestCase):
-    def test_webhook_url_defaults_when_unset(self):
+    def test_webhook_url_is_unset_when_env_is_missing(self):
         env = {
             "HA_URL": "https://ha.example",
             "HA_LONG_LIVED_TOKEN": "ha-long-lived-token",
@@ -145,12 +146,25 @@ class ConfigDefaultTests(unittest.TestCase):
         }
         with patch.dict(os.environ, env, clear=True):
             config = Config.from_env()
-        self.assertEqual(config.grok_pebble_webhook_url, DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
+        self.assertEqual(config.grok_pebble_webhook_url, "")
         self.assertEqual(config.grok_pebble_work_webhook_url, "")
         self.assertEqual(config.grok_pebble_work_webhook_key, "")
         self.assertEqual(config.pebble_ring_id, "ring-1")
         self.assertEqual(config.pebble_ring_tokens, "")
         self.assertEqual(config.pebble_ring_token, "")
+
+    def test_webhook_url_comes_from_env(self):
+        env = {
+            "HA_URL": "https://ha.example",
+            "HA_LONG_LIVED_TOKEN": "ha-long-lived-token",
+            "HA_NOTIFY_JOE_SERVICE": "notify.joe",
+            "HA_NOTIFY_JESS_SERVICE": "notify.jess",
+            "HOMELAB_FUNCTIONS_TOKEN": BROKER,
+            "GROK_PEBBLE_WEBHOOK_URL": f"  {PERSONAL_WEBHOOK_URL}  ",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            config = Config.from_env()
+        self.assertEqual(config.grok_pebble_webhook_url, PERSONAL_WEBHOOK_URL)
 
     def test_blank_work_webhook_env_stays_unset(self):
         env = {
@@ -166,7 +180,7 @@ class ConfigDefaultTests(unittest.TestCase):
             config = Config.from_env()
         self.assertEqual(config.grok_pebble_work_webhook_url, "")
         self.assertEqual(config.grok_pebble_work_webhook_key, "")
-        self.assertEqual(config.grok_pebble_webhook_url, DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
+        self.assertEqual(config.grok_pebble_webhook_url, "")
 
 
 class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
@@ -660,25 +674,29 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await unconfigured.close()
 
-        no_hook = TestClient(
-            TestServer(
-                app_for(self.root, self.forwarder, self.transcriber, grok_pebble_webhook_key="")
+        for label, overrides in (
+            ("missing_key", {"grok_pebble_webhook_key": ""}),
+            ("missing_url", {"grok_pebble_webhook_url": ""}),
+        ):
+            no_hook = TestClient(
+                TestServer(app_for(self.root, self.forwarder, self.transcriber, **overrides))
             )
-        )
-        await no_hook.start_server()
-        try:
-            response = await no_hook.post(
-                "/v1/pebble",
-                json=self.json_body(event_type="single-click-hold"),
-                headers={"Authorization": f"Bearer {RING}"},
-            )
-            self.assertEqual(response.status, 200)
-            body = await response.json()
-            self.assertEqual(body["status"], "accepted")
-            self.assertEqual(body["code"], "webhook_not_configured")
-            self.assertFalse(body["duplicate"])
-        finally:
-            await no_hook.close()
+            await no_hook.start_server()
+            try:
+                response = await no_hook.post(
+                    "/v1/pebble",
+                    json=self.json_body(
+                        event_id=f"no-hook-{label}", event_type="single-click-hold"
+                    ),
+                    headers={"Authorization": f"Bearer {RING}"},
+                )
+                self.assertEqual(response.status, 200, label)
+                body = await response.json()
+                self.assertEqual(body["status"], "accepted", label)
+                self.assertEqual(body["code"], "webhook_not_configured", label)
+                self.assertFalse(body["duplicate"], label)
+            finally:
+                await no_hook.close()
 
         no_xai = TestClient(TestServer(app_for(self.root, self.forwarder, None, xai_api_key="")))
         await no_xai.start_server()
@@ -861,7 +879,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             {"status": "forwarded", "event_id": "single-1", "duplicate": False},
         )
         call = self.forwarder.calls[0]
-        self.assertEqual(call["url"], DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
+        self.assertEqual(call["url"], PERSONAL_WEBHOOK_URL)
         self.assertEqual(call["key"], WEBHOOK_KEY)
         self.assertNotEqual(call["url"], WORK_WEBHOOK_URL)
         payload = call["payload"]
@@ -900,9 +918,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             [call["payload"]["event_type"] for call in self.forwarder.calls],
             ["double-click-hold", "double-click-hold"],
         )
-        self.assertNotIn(
-            DEFAULT_GROK_PEBBLE_WEBHOOK_URL, [call["url"] for call in self.forwarder.calls]
-        )
+        self.assertNotIn(PERSONAL_WEBHOOK_URL, [call["url"] for call in self.forwarder.calls])
         dumped = json.dumps([call["payload"] for call in self.forwarder.calls])
         self.assertNotIn(RING, dumped)
         self.assertNotIn(WEBHOOK_KEY, dumped)
@@ -927,7 +943,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(self.forwarder.calls[0]["url"], WORK_WEBHOOK_URL)
         self.assertEqual(self.forwarder.calls[0]["key"], WORK_WEBHOOK_KEY)
-        self.assertNotEqual(self.forwarder.calls[0]["url"], DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
+        self.assertNotEqual(self.forwarder.calls[0]["url"], PERSONAL_WEBHOOK_URL)
 
     async def test_body_trigger_beats_a_conflicting_header(self):
         response = await self.post_multipart(
@@ -937,7 +953,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             headers={"X-Index-Trigger": "double-click-hold", "X-Index-Delivery": "body-wins"},
         )
         self.assertEqual(response.status, 200)
-        self.assertEqual(self.forwarder.calls[0]["url"], DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
+        self.assertEqual(self.forwarder.calls[0]["url"], PERSONAL_WEBHOOK_URL)
         self.assertEqual(self.forwarder.calls[0]["key"], WEBHOOK_KEY)
         self.assertEqual(self.forwarder.calls[0]["payload"]["event_type"], "single-click-hold")
 
@@ -959,7 +975,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(body["error"]["code"], "unknown_press_count")
                 self.assertNotIn(WEBHOOK_KEY, json.dumps(body))
                 self.assertNotIn(WORK_WEBHOOK_KEY, json.dumps(body))
-                self.assertNotIn(DEFAULT_GROK_PEBBLE_WEBHOOK_URL, json.dumps(body))
+                self.assertNotIn(PERSONAL_WEBHOOK_URL, json.dumps(body))
         self.assertEqual(self.forwarder.calls, [])
         retry = await self.post_json(
             self.json_body(event_id="unknown-test-event", event_type="test-event")
@@ -970,7 +986,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
             self.json_body(event_id="unknown-test-event", event_type="single-click-hold")
         )
         self.assertEqual(recovered.status, 200)
-        self.assertEqual(self.forwarder.calls[0]["url"], DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
+        self.assertEqual(self.forwarder.calls[0]["url"], PERSONAL_WEBHOOK_URL)
 
     async def test_missing_work_webhook_fails_closed_without_personal_fallback(self):
         await self.client.close()
@@ -1051,7 +1067,7 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                     encoded = json.dumps(body)
                     self.assertNotIn(WEBHOOK_KEY, encoded)
                     self.assertNotIn(WORK_WEBHOOK_KEY, encoded)
-                    self.assertNotIn(DEFAULT_GROK_PEBBLE_WEBHOOK_URL, encoded)
+                    self.assertNotIn(PERSONAL_WEBHOOK_URL, encoded)
                     self.assertNotIn(WORK_WEBHOOK_URL, encoded)
                 text = stream.getvalue()
                 self.assertIn("work_webhook_not_configured", text)
@@ -1061,11 +1077,11 @@ class PebbleRelayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(name, text)
                 self.assertNotIn(WEBHOOK_KEY, text)
                 self.assertNotIn(WORK_WEBHOOK_KEY, text)
-                self.assertNotIn(DEFAULT_GROK_PEBBLE_WEBHOOK_URL, text)
+                self.assertNotIn(PERSONAL_WEBHOOK_URL, text)
                 self.assertNotIn(RING, text)
                 self.assertEqual(single_status, 200)
                 self.assertEqual(len(self.forwarder.calls), 1)
-                self.assertEqual(self.forwarder.calls[0]["url"], DEFAULT_GROK_PEBBLE_WEBHOOK_URL)
+                self.assertEqual(self.forwarder.calls[0]["url"], PERSONAL_WEBHOOK_URL)
                 self.assertEqual(self.forwarder.calls[0]["key"], WEBHOOK_KEY)
                 self.assertEqual(
                     self.forwarder.calls[0]["payload"]["event_id"], f"still-personal-{index}"

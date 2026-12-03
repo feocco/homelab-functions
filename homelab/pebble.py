@@ -38,9 +38,6 @@ from .pebble_archive import ClipLocation, PebbleAudioArchive, validate_ring_id
 
 LOGGER = logging.getLogger("homelab-functions")
 
-DEFAULT_GROK_PEBBLE_WEBHOOK_URL = (
-    "https://api2.cursor.sh/automations/webhook/e3f09362-8a64-5de6-989c-c5d4b75e6238"
-)
 DEFAULT_RING_ID = "ring-1"
 DEFAULT_STT_URL = "https://api.x.ai/v1/stt"
 DEFAULT_STT_MODEL = "grok-voice-transcribe-2.0"

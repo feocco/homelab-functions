@@ -113,6 +113,7 @@ def write_config(tmp: Path, **overrides) -> Config:
         homelab_smoke_signal_targets_path=str(targets),
         xai_api_key="xai-test-key",
         pebble_ring_token="pebble-ring-token",
+        grok_pebble_webhook_url="https://personal.example/hook",
         grok_pebble_webhook_key="webhook-key",
         grok_pebble_work_webhook_url="https://work.example/hook",
         grok_pebble_work_webhook_key="work-key",
