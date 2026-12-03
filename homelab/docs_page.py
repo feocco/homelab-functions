@@ -786,7 +786,7 @@ def _main() -> str:
       <tr>{_cell("Variable", _code("HOMELAB_FUNCTIONS_TOKEN"))}{_cell("Default", "None. Required.")}{_cell("Notes", "Must match the server’s " + _code("HOMELAB_FUNCTIONS_TOKEN") + ". Does not authorize " + _code("POST /v1/pebble") + ".")}</tr>
       <tr>{_cell("Variable", _code("PEBBLE_RING_TOKEN"))}{_cell("Default", "None. Required for the ring route.")}{_cell("Notes", "Dedicated bearer for " + _code("POST /v1/pebble") + ". Does not authorize any other route.")}</tr>
       <tr>{_cell("Variable", _code("GROK_PEBBLE_WEBHOOK_KEY"))}{_cell("Default", "None. Required for single-click-hold.")}{_cell("Notes", "Bearer sent with the personal webhook JSON. Never logged.")}</tr>
-      <tr>{_cell("Variable", _code("GROK_PEBBLE_WEBHOOK_URL"))}{_cell("Default", "Cursor automation webhook")}{_cell("Notes", "Personal destination for single-click-hold. Raw audio is not sent here.")}</tr>
+      <tr>{_cell("Variable", _code("GROK_PEBBLE_WEBHOOK_URL"))}{_cell("Default", "None. Required for single-click-hold.")}{_cell("Notes", "Personal destination for single-click-hold. Raw audio is not sent here. No default URL.")}</tr>
       <tr>{_cell("Variable", _code("GROK_PEBBLE_WORK_WEBHOOK_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Bearer for double-click-hold. Missing key or URL returns 503 and does not use the personal webhook.")}</tr>
       <tr>{_cell("Variable", _code("GROK_PEBBLE_WORK_WEBHOOK_URL"))}{_cell("Default", "None.")}{_cell("Notes", "Work destination for double-click-hold. No default URL.")}</tr>
       <tr>{_cell("Variable", _code("XAI_API_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Used only when audio arrives without a transcription.")}</tr>

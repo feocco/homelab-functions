@@ -83,7 +83,6 @@ from .notification_ledger import NotificationLedger
 from .pebble_archive import PebbleAudioArchive
 from .pebble import (
     DEFAULT_RING_ID,
-    DEFAULT_GROK_PEBBLE_WEBHOOK_URL,
     DEFAULT_STT_MODEL,
     MAX_PEBBLE_BODY_BYTES,
     PebbleLedger,
@@ -144,7 +143,7 @@ class Config:
     pebble_ring_token: str = ""
     pebble_ring_id: str = DEFAULT_RING_ID
     pebble_ring_tokens: str = ""
-    grok_pebble_webhook_url: str = DEFAULT_GROK_PEBBLE_WEBHOOK_URL
+    grok_pebble_webhook_url: str = ""
     grok_pebble_webhook_key: str = ""
     grok_pebble_work_webhook_url: str = ""
     grok_pebble_work_webhook_key: str = ""
@@ -206,8 +205,7 @@ class Config:
             pebble_ring_token=os.environ.get("PEBBLE_RING_TOKEN", ""),
             pebble_ring_id=os.environ.get("PEBBLE_RING_ID", "").strip() or DEFAULT_RING_ID,
             pebble_ring_tokens=os.environ.get("PEBBLE_RING_TOKENS", ""),
-            grok_pebble_webhook_url=os.environ.get("GROK_PEBBLE_WEBHOOK_URL")
-            or DEFAULT_GROK_PEBBLE_WEBHOOK_URL,
+            grok_pebble_webhook_url=os.environ.get("GROK_PEBBLE_WEBHOOK_URL", "").strip(),
             grok_pebble_webhook_key=os.environ.get("GROK_PEBBLE_WEBHOOK_KEY", ""),
             grok_pebble_work_webhook_url=os.environ.get("GROK_PEBBLE_WORK_WEBHOOK_URL", "").strip(),
             grok_pebble_work_webhook_key=os.environ.get("GROK_PEBBLE_WORK_WEBHOOK_KEY", "").strip(),

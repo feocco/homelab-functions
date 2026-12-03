@@ -121,11 +121,12 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
   existing bearer on the server. This service stays `route_auth: api_token`.
 - Press count stays inside that relay. `single-click-hold` keeps
   `GROK_PEBBLE_WEBHOOK_URL` and `GROK_PEBBLE_WEBHOOK_KEY`. `double-click-hold`
-  uses `GROK_PEBBLE_WORK_WEBHOOK_URL` and `GROK_PEBBLE_WORK_WEBHOOK_KEY`, which
-  have no default. Any other gesture is rejected. Missing work configuration
-  archives the delivery, returns 200 `accepted` with code
-  `work_webhook_not_configured`, and must not forward to the
-  personal webhook. Do not add a second route for this split.
+  uses `GROK_PEBBLE_WORK_WEBHOOK_URL` and `GROK_PEBBLE_WORK_WEBHOOK_KEY`.
+  Neither pair has a default. Any other gesture is rejected. Missing personal
+  or work configuration archives the delivery, returns 200 `accepted` with
+  code `webhook_not_configured` or `work_webhook_not_configured`, and must not
+  forward the event. A missing work pair must not fall back to the personal
+  webhook. Do not add a second route for this split.
   An empty speech-to-text result is also 200 `accepted` with code
   `empty_transcript`; it is not a 502, and it is not forwarded.
 - Pebble audio is kept permanently in `homelab/pebble_archive.py`, byte for

@@ -12,13 +12,14 @@ Usage: scripts/verify [--list | --job NAME | NAME]
 Jobs:
   test             pytest in a fresh venv with the test extra
   lint             ruff check, ruff format --check, pyright, with the test and lint extras
+  secret-scan      scan the current tree for committed secrets (webhook URLs; gitleaks in CI)
   migration-guard  scripts/check-destructive-migrations against the PR base (CI only:
                    it needs the PR base and Joe's label, so it is not in the local set)
 USAGE
 }
 
-LOCAL_JOBS=(test lint)
-ALL_JOBS=(test lint migration-guard)
+LOCAL_JOBS=(test lint secret-scan)
+ALL_JOBS=(test lint secret-scan migration-guard)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT}"
 # shellcheck source=verify-venv.sh
@@ -66,6 +67,10 @@ job_lint() {
   "${VENV}/bin/pyright" --pythonpath "${VENV}/bin/python"
 }
 
+job_secret_scan() {
+  "${ROOT}/scripts/check-secret-scan"
+}
+
 job_migration_guard() {
   local base="origin/main" args
   if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
@@ -87,6 +92,7 @@ run() {
   case "${job}" in
     test) job_test ;;
     lint) job_lint ;;
+    secret-scan) job_secret_scan ;;
     migration-guard) job_migration_guard ;;
     *) echo "verify: unknown job ${job}" >&2; usage >&2; exit 2 ;;
   esac

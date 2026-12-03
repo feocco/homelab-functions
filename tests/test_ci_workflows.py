@@ -139,6 +139,16 @@ def test_pull_request_workflow_runs_ruff_and_pyright_through_verify():
         assert step in verify
 
 
+def test_pull_request_workflow_runs_secret_scan_through_verify():
+    workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+    job = indented_block(workflow, "  secret-scan:")
+    assert "    runs-on: ubuntu-latest" in job
+    assert "run: scripts/verify --job secret-scan" in run_lines(job)
+    assert "    permissions:" not in job
+    verify = (ROOT / "scripts/verify").read_text(encoding="utf-8")
+    assert "scripts/check-secret-scan" in verify
+
+
 def test_migration_guard_runs_through_verify():
     workflow = (ROOT / ".github/workflows/migration-guard.yml").read_text(encoding="utf-8")
     guard_job = indented_block(workflow, "  destructive-migration-guard:")
@@ -149,7 +159,7 @@ def test_verify_lists_every_ci_job():
     result = subprocess.run(
         [str(ROOT / "scripts/verify"), "--list"], capture_output=True, text=True, check=True
     )
-    assert result.stdout.split() == ["test", "lint", "migration-guard"]
+    assert result.stdout.split() == ["test", "lint", "secret-scan", "migration-guard"]
 
 
 def test_container_registry_write_permission_is_publish_job_scoped():
