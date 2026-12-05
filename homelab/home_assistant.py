@@ -105,7 +105,13 @@ class HomeAssistantWebSocketClient:
         """Open the WebSocket, authenticate, and start the background reader."""
 
         await self.close()
-        timeout = ClientTimeout(total=self.config.request_timeout_seconds)
+        # sock_connect bounds the TCP handshake. Leaving it unset waits on the
+        # kernel while the session total timer cancels the calling task.
+        timeout = ClientTimeout(
+            total=self.config.request_timeout_seconds,
+            connect=self.config.request_timeout_seconds,
+            sock_connect=self.config.request_timeout_seconds,
+        )
         self._session = ClientSession(timeout=timeout)
         try:
             self._ws = await self._session.ws_connect(websocket_url(self.config.ha_url))
