@@ -14,6 +14,7 @@ from typing import Any
 BODY_LIMIT = 500
 CREDIT_GROUP = "api-credits"
 REMINDER_AFTER = timedelta(hours=24)
+LOW_LINE_DAYS = 7
 PROVIDER_IDS = ("xai", "x", "openai", "cursor")
 SERVICE_ORDER = ("pirate-radio", "pebble", "home-assistant")
 SERVICE_PHRASES = {
@@ -219,7 +220,11 @@ def low_line_usd(provider: str, daily_burn_usd: float | None) -> float:
     floor = PROVIDER_BY_ID[provider].low_floor_usd
     if daily_burn_usd is None or daily_burn_usd <= 0:
         return floor
-    return max(floor, 3 * daily_burn_usd)
+    return max(floor, LOW_LINE_DAYS * daily_burn_usd)
+
+
+def recovery_line_usd(line: float) -> float:
+    return line + max(1.0, 0.1 * line)
 
 
 def parse_credit_report(payload: Any, *, now: datetime | None = None) -> CreditReport:
@@ -278,7 +283,7 @@ def reduce_credit_state(
     balance = report.balance_usd if report.balance_usd is not None else previous.balance_usd
     burn = report.daily_burn_usd if report.daily_burn_usd is not None else previous.daily_burn_usd
     line = low_line_usd(report.provider, burn)
-    recovery = line + 1.0
+    recovery = recovery_line_usd(line)
     if classified:
         new_state = _next_state(
             previous.state,
