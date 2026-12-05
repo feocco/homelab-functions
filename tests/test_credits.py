@@ -17,8 +17,10 @@ from homelab.credits import (
     BODY_LIMIT,
     CreditSnapshot,
     is_credit_error,
+    low_line_usd,
     merge_affected_apps,
     parse_credit_report,
+    recovery_line_usd,
     render_push,
 )
 from homelab.notification_ledger import NotificationLedger
@@ -486,15 +488,43 @@ class CreditHttpTests(unittest.IsolatedAsyncioTestCase):
                 "provider": "xai",
                 "service": "pirate-radio",
                 "kind": "balance",
-                "balance_usd": 6,
+                "balance_usd": 12.5,
                 "observed_at": T2,
             }
         )
         self.assertEqual((await recovered.json())["state"], "ok")
         self.assertEqual(
             self.push(1)["message"],
-            "Balance $6.00. Pirate Radio, Pebble, and Home Assistant resumed.",
+            "Balance $12.50. Pirate Radio, Pebble, and Home Assistant resumed.",
         )
+
+    async def test_low_line_is_seven_days_of_burn_and_warns_once(self):
+        report = {
+            "provider": "xai",
+            "service": "homelab-monitor",
+            "kind": "balance",
+            "daily_burn_usd": 4,
+        }
+        above = await self.report({**report, "balance_usd": 28.5, "observed_at": T0})
+        self.assertEqual((await above.json())["state"], "ok")
+        self.assertEqual(self.fake.calls, [])
+        below = await self.report({**report, "balance_usd": 27.5, "observed_at": T1})
+        self.assertEqual((await below.json())["state"], "low")
+        self.assertEqual(self.push()["title"], "xAI credits running low")
+        self.assertIn("about 7 days at your recent use ($4.00/day)", self.push()["message"])
+        for minute, balance in ((7, 20), (8, 12)):
+            again = await self.report(
+                {**report, "balance_usd": balance, "observed_at": f"2026-11-20T15:0{minute}:00+00:00"}
+            )
+            self.assertFalse((await again.json())["pushed"])
+        self.assertEqual(len(self.fake.calls), 1)
+        status = await (
+            await self.client.get(
+                "/v1/credits/status", headers={"Authorization": f"Bearer {TOKEN}"}
+            )
+        ).json()
+        xai = next(item for item in status["providers"] if item["provider"] == "xai")
+        self.assertEqual(xai["low_line_usd"], 28.0)
 
     async def test_x_floor_is_two_dollars(self):
         at_floor = await self.report(
@@ -810,6 +840,19 @@ class HoldingHomeAssistant(FakeHomeAssistant):
         self.started.set()
         await self.release.wait()
         return await super().send_notification(service_data, notify_service=notify_service)
+
+
+class LowLineTests(unittest.TestCase):
+    def test_line_is_the_larger_of_floor_and_seven_days_of_burn(self):
+        self.assertEqual(low_line_usd("xai", None), 5.0)
+        self.assertEqual(low_line_usd("xai", 0), 5.0)
+        self.assertEqual(low_line_usd("xai", 0.5), 5.0)
+        self.assertEqual(low_line_usd("xai", 1), 7.0)
+        self.assertEqual(low_line_usd("x", 0.1), 2.0)
+
+    def test_recovery_clears_the_line_by_a_dollar_or_ten_percent(self):
+        self.assertEqual(recovery_line_usd(5.0), 6.0)
+        self.assertEqual(recovery_line_usd(28.0), 30.8)
 
 
 class ClassifierTests(unittest.TestCase):
