@@ -1,0 +1,56 @@
+# homelab-functions
+
+> A broker with a fixed list of named homelab actions (notifications, feedback, catalog, workflow reports, PR reviews, catch-up, credits). Not a Home Assistant proxy.
+
+Base URL: https://homelab-functions.home.feocco.com/
+
+Every action is available over HTTP, the Python client and an MCP tool with the same id.
+
+## Notifications
+
+- [notify_joe](docs#op-notify_joe): Send a mobile notification to Joe
+- [notify_jess](docs#op-notify_jess): Send a mobile notification to Jess
+- [list_notifications](docs#op-list_notifications): List notification records
+- [record_notification_action](docs#op-record_notification_action): Record a mobile notification action
+
+## Feedback
+
+- [submit_feedback](docs#op-submit_feedback): Record feedback
+- [list_feedback](docs#op-list_feedback): List feedback records
+- [get_feedback](docs#op-get_feedback): Get one feedback record
+- [record_feedback_action](docs#op-record_feedback_action): Record a feedback action
+
+## Catalog
+
+- [get_service_catalog](docs#op-get_service_catalog): Return the generated homelab service catalog
+- [get_smoke_signal_targets](docs#op-get_smoke_signal_targets): Return the generated Smoke Signal target list
+
+## Workflow reports
+
+- [record_workflow_report](docs#op-record_workflow_report): Record a workflow report
+- [list_workflow_reports](docs#op-list_workflow_reports): List workflow reports
+- [get_workflow_report](docs#op-get_workflow_report): Get one workflow report
+
+## Pull request reviews
+
+- [post_pr_review](docs#op-post_pr_review): Post a COMMENT pull request review as the GitHub App
+
+## Catch-up
+
+- [post_status_update](docs#op-post_status_update): Post bot's latest status update for Joe
+- [send_catchup](docs#op-send_catchup): Speak bot's latest status to Joe's phone
+
+## Credits
+
+- [report_credit](docs#op-report_credit): Report a provider credit observation
+- [get_credit_status](docs#op-get_credit_status): Return credit state for each provider
+
+## Contract
+
+- [OpenAPI](openapi.json): machine-readable schema for every protected action
+- [API reference](docs): generated reference with examples and recipes
+
+## Working on the code
+
+- [AGENTS.md](https://github.com/feocco/homelab-functions/blob/main/AGENTS.md): commands, rules and invariants
+- [Architecture](https://github.com/feocco/homelab-functions/blob/main/docs/architecture.md): design rationale and the caller table
