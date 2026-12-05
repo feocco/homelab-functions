@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Check the notification TLA+ model.
 
 One command, deterministic: TLC 2.19 from tlaplus 1.7.4, one worker, fingerprint
@@ -15,7 +14,6 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parent
 JAR_URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar"
 JAR_SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
@@ -27,7 +25,7 @@ PASS_ACTIONS = (
     "StartSend",
     "HaAccept",
     "HaFail",
-    "RecordSent",
+    "FinishNotification",
     "BeginAction",
     "CommitAction",
     "StartList",
@@ -52,11 +50,11 @@ RUNS = (
         "trace": "traces/duplicate-action.txt",
     },
     {
-        "name": "tap-before-record",
+        "name": "finish-clobbers-responded",
         "config": "NotificationGap.cfg",
         "expect": "fail",
-        "invariant": "TapAfterAcceptIsVisible",
-        "trace": "traces/tap-before-record.txt",
+        "invariant": "StoredStatusMatchesActions",
+        "trace": "traces/finish-clobbers-responded.txt",
     },
     {
         "name": "torn-list",
@@ -132,11 +130,7 @@ def extract_trace(output: str) -> str:
         return ""
     kept: list[str] = []
     for line in lines[start:]:
-        if (
-            line.startswith("Finished")
-            or line.startswith("Progress")
-            or "states generated" in line
-        ):
+        if line.startswith(("Finished", "Progress")) or "states generated" in line:
             break
         kept.append(line.rstrip())
     return "\n".join(kept).rstrip() + "\n"
@@ -164,10 +158,7 @@ def check_pass(output: str) -> None:
     missing = [name for name in PASS_ACTIONS if counts.get(name, 0) <= 0]
     if missing:
         raise SystemExit(
-            "pass config did not exercise "
-            + ", ".join(missing)
-            + ". Coverage was: "
-            + repr(counts)
+            "pass config did not exercise " + ", ".join(missing) + ". Coverage was: " + repr(counts)
         )
     if counts.get("BugRetrySend", 0) != 0:
         raise SystemExit("BugRetrySend ran in the pass config; BrokenRetry must stay FALSE")

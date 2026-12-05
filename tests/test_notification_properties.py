@@ -2,8 +2,10 @@
 
 The same safety properties as specs/notification/Notification.tla, evaluated
 on NotificationLedger and on notify_joe / notify_jess. Sequences are generated
-by Hypothesis. The three known gaps are marked xfail(strict=True): a fix makes
-that test fail until the mark is removed.
+by Hypothesis. Each HTTP call is one step, so a failed notify is already a
+failed row before the next step. The known gaps are marked xfail(strict=True).
+A fix makes that test fail until the mark is removed. The in-call tap is
+split. The action is attached, and finish_notification then writes sent.
 """
 
 from __future__ import annotations
@@ -16,26 +18,26 @@ import unittest
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
+from homelab.action_recorder import record_notification_action_event
+from homelab.notification_ledger import NotificationLedger
+from homelab.server import LEDGER_KEY, Config, HomeAssistantClient, HomeAssistantError, create_app
 from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
-
-from homelab.action_recorder import record_notification_action_event
-from homelab.notification_ledger import NotificationLedger
-from homelab.server import LEDGER_KEY, Config, HomeAssistantError, create_app
-
 
 AUTH = {"Authorization": "Bearer secret"}
 JOE_SERVICE = "notify.mobile_app_pixel"
 JESS_SERVICE = "notify.mobile_app_jwellz2"
 
 
-def event_key(action: str, tag: str | None, group: str | None, event: dict[str, Any] | None) -> tuple:
+def event_key(
+    action: str, tag: str | None, group: str | None, event: dict[str, Any] | None
+) -> tuple:
     """Dedup key used by NotificationLedger._existing_action."""
 
     return (
@@ -113,14 +115,26 @@ class ShadowAction:
 
 
 class ShadowLedger:
-    """Sequential reading of record_sent and record_action."""
+    """Sequential reading of notify_recipient and record_action.
+
+    Each notify attempt is begin_notification, then finish_notification or
+    fail_notification, with no tap in between. A failed row stays failed.
+    The tag matcher skips status failed, as _latest_matching_notification_id
+    does. record_sent is the credit path and is not used here.
+    """
 
     def __init__(self) -> None:
         self.notes: list[ShadowNote] = []
         self.actions: list[ShadowAction] = []
 
-    def record_sent(self, tag: str | None, group: str | None) -> ShadowNote:
-        note = ShadowNote(id=len(self.notes) + 1, status="sent", tag=tag, group=group)
+    def finish(self, tag: str | None, group: str | None) -> ShadowNote:
+        return self._append(tag, group, "sent")
+
+    def fail(self, tag: str | None, group: str | None) -> ShadowNote:
+        return self._append(tag, group, "failed")
+
+    def _append(self, tag: str | None, group: str | None, status: str) -> ShadowNote:
+        note = ShadowNote(id=len(self.notes) + 1, status=status, tag=tag, group=group)
         self.notes.append(note)
         return note
 
@@ -139,6 +153,8 @@ class ShadowLedger:
         match: ShadowNote | None = None
         if tag:
             for note in self.notes:
+                if note.status == "failed":
+                    continue
                 if note.tag == tag and (group is None or note.group == group):
                     match = note
         recorded = ShadowAction(
@@ -153,9 +169,7 @@ class ShadowLedger:
         if match is not None:
             match.status = "responded"
             match.ever_responded = True
-            match.actions.append(
-                {"action": action, "tag": tag, "group": group, "event": payload}
-            )
+            match.actions.append({"action": action, "tag": tag, "group": group, "event": payload})
         return recorded
 
 
@@ -169,7 +183,7 @@ class FakeHomeAssistant:
         self.calls += 1
         self.services.append(notify_service)
         if self.mode == "timeout":
-            raise asyncio.TimeoutError
+            raise TimeoutError
         if self.mode == "error":
             raise HomeAssistantError("rejected")
         return "ctx-1"
@@ -197,12 +211,11 @@ class NotifyFlow(RuleBasedStateMachine):
         self.tmpdir = TemporaryDirectory()
         root = Path(self.tmpdir.name)
         self.fake = FakeHomeAssistant()
-        self.app = create_app(make_config(root), ha_client=self.fake)
+        self.app = create_app(make_config(root), ha_client=cast(HomeAssistantClient, self.fake))
         self.ledger: NotificationLedger = self.app[LEDGER_KEY]
         self.loop = asyncio.new_event_loop()
         self.client = self.loop.run_until_complete(self._open_client())
         self.shadow = ShadowLedger()
-        self.successes = 0
         self.attempts = 0
         self.ever_responded: set[int] = set()
 
@@ -233,9 +246,7 @@ class NotifyFlow(RuleBasedStateMachine):
             body["tag"] = tag
         if group is not None:
             body["group"] = group
-        response = self.run(
-            self.client.post(f"/v1/notify/{recipient}", json=body, headers=AUTH)
-        )
+        response = self.run(self.client.post(f"/v1/notify/{recipient}", json=body, headers=AUTH))
         payload = self.run(response.json())
         self.attempts += 1
         assert self.fake.calls == calls_before + 1
@@ -244,15 +255,16 @@ class NotifyFlow(RuleBasedStateMachine):
         if outcome == "ok":
             assert response.status == 200
             assert payload["status"] == "sent"
-            self.shadow.record_sent(tag, group)
-            self.successes += 1
-            assert payload["notification_id"] == self.successes
+            note = self.shadow.finish(tag, group)
+            assert payload["notification_id"] == note.id
         elif outcome == "timeout":
             assert response.status == 504
             assert payload["error"]["code"] == "ha_timeout"
+            self.shadow.fail(tag, group)
         else:
             assert response.status == 502
             assert payload["error"]["code"] == "ha_error"
+            self.shadow.fail(tag, group)
 
     @rule(
         action=st.sampled_from(["approve", "ignore"]),
@@ -261,7 +273,9 @@ class NotifyFlow(RuleBasedStateMachine):
         event_n=st.sampled_from([1, 2]),
         via=st.sampled_from(["http", "recorder"]),
     )
-    def record(self, action: str, tag: str | None, group: str | None, event_n: int, via: str) -> None:
+    def record(
+        self, action: str, tag: str | None, group: str | None, event_n: int, via: str
+    ) -> None:
         event = {"n": event_n}
         if via == "http":
             body: dict[str, Any] = {"action": action, "event": event}
@@ -270,7 +284,9 @@ class NotifyFlow(RuleBasedStateMachine):
             if group is not None:
                 body["group"] = group
             expected = self.shadow.record_action(action, tag, group, event)
-            response = self.run(self.client.post("/v1/notifications/actions", json=body, headers=AUTH))
+            response = self.run(
+                self.client.post("/v1/notifications/actions", json=body, headers=AUTH)
+            )
             payload = self.run(response.json())
             assert response.status == 200
             assert payload["status"] == "recorded"
@@ -297,7 +313,9 @@ class NotifyFlow(RuleBasedStateMachine):
         tag=st.sampled_from([None, "t1", "t2"]),
         group=st.sampled_from([None, "g1", "g2"]),
     )
-    def listing_respects_filter_and_limit(self, limit: int, tag: str | None, group: str | None) -> None:
+    def listing_respects_filter_and_limit(
+        self, limit: int, tag: str | None, group: str | None
+    ) -> None:
         query = [f"limit={limit}"]
         if tag is not None:
             query.append(f"tag={tag}")
@@ -320,13 +338,15 @@ class NotifyFlow(RuleBasedStateMachine):
     def safety(self) -> None:
         notes = self.ledger.list_notifications(limit=100)
         actions = stored_actions(self.ledger)
-        assert len(notes) == self.successes
+        assert len(notes) == self.attempts
         assert no_dangling_action(notes, actions)
         assert responded_matches_actions(notes)
         assert attachment_matches_tag_and_group(notes)
         assert one_row_per_action_key(actions)
         for note in notes:
-            assert note["status"] in {"sent", "responded"}
+            assert note["status"] in {"sent", "responded", "failed"}
+            if note["status"] == "failed":
+                assert note["actions"] == []
             if note["status"] == "responded":
                 self.ever_responded.add(note["id"])
             if note["id"] in self.ever_responded:
@@ -365,8 +385,12 @@ class SequentialLedgerProperties(unittest.TestCase):
             ha_context_id="ctx",
         )
         event = {"n": 1}
-        first = self.ledger.record_action({"action": "approve", "tag": "t1", "group": "g1", "event": event})
-        second = self.ledger.record_action({"action": "approve", "tag": "t1", "group": "g1", "event": event})
+        first = self.ledger.record_action(
+            {"action": "approve", "tag": "t1", "group": "g1", "event": event}
+        )
+        second = self.ledger.record_action(
+            {"action": "approve", "tag": "t1", "group": "g1", "event": event}
+        )
 
         self.assertEqual(first["action_id"], second["action_id"])
         self.assertTrue(one_row_per_action_key(stored_actions(self.ledger)))
@@ -382,8 +406,12 @@ class SequentialLedgerProperties(unittest.TestCase):
             {},
             ha_context_id="ctx",
         )
-        self.ledger.record_action({"action": "approve", "tag": "t1", "group": "g1", "event": {"n": 1}})
-        self.ledger.record_action({"action": "ignore", "tag": "t1", "group": "g1", "event": {"n": 1}})
+        self.ledger.record_action(
+            {"action": "approve", "tag": "t1", "group": "g1", "event": {"n": 1}}
+        )
+        self.ledger.record_action(
+            {"action": "ignore", "tag": "t1", "group": "g1", "event": {"n": 1}}
+        )
 
         note = self.ledger.get_notification(1)
         assert note is not None
@@ -401,7 +429,9 @@ class SequentialLedgerProperties(unittest.TestCase):
             {},
             ha_context_id=None,
         )
-        matched = self.ledger.record_action({"action": "approve", "tag": "t1", "group": "g1", "event": {}})
+        matched = self.ledger.record_action(
+            {"action": "approve", "tag": "t1", "group": "g1", "event": {}}
+        )
         latest = self.ledger.record_action({"action": "ignore", "tag": "t1", "event": {}})
         unattached = self.ledger.record_action({"action": "approve", "event": {}})
 
@@ -412,12 +442,81 @@ class SequentialLedgerProperties(unittest.TestCase):
         self.assertTrue(attachment_matches_tag_and_group(notes))
         self.assertTrue(no_dangling_action(notes, stored_actions(self.ledger)))
 
+    def test_tag_match_skips_a_later_failed_row(self) -> None:
+        sent = {"title": "Sent", "message": "s", "tag": "t1", "group": "g1"}
+        sent_id = self.ledger.begin_notification(sent)
+        self.ledger.finish_notification(sent_id, sent, {}, ha_context_id="ctx")
+        failed = {"title": "Failed", "message": "f", "tag": "t1", "group": "g1"}
+        failed_id = self.ledger.begin_notification(failed)
+        self.ledger.fail_notification(failed_id)
+
+        attached = self.ledger.record_action(
+            {"action": "approve", "tag": "t1", "group": "g1", "event": {}}
+        )
+        failed_note = self.ledger.get_notification(failed_id)
+
+        self.assertEqual(attached["notification_id"], sent_id)
+        assert failed_note is not None
+        self.assertEqual(failed_note["status"], "failed")
+        self.assertEqual(failed_note["actions"], [])
+
+    def test_a_lone_failed_row_is_not_tag_matched(self) -> None:
+        notification = {"title": "Failed", "message": "f", "tag": "t1", "group": "g1"}
+        notification_id = self.ledger.begin_notification(notification)
+        self.ledger.fail_notification(notification_id)
+
+        missed = self.ledger.record_action(
+            {"action": "approve", "tag": "t1", "group": "g1", "event": {}}
+        )
+        note = self.ledger.get_notification(notification_id)
+
+        self.assertIsNone(missed["notification_id"])
+        assert note is not None
+        self.assertEqual(note["status"], "failed")
+        self.assertEqual(note["actions"], [])
+
+    def test_fail_after_a_tap_leaves_responded(self) -> None:
+        notification = {"title": "Incident", "message": "disk", "tag": "t1", "group": "g1"}
+        notification_id = self.ledger.begin_notification(notification)
+        self.ledger.record_action(
+            {"action": "approve", "tag": "t1", "group": "g1", "event": {"n": 1}}
+        )
+        self.ledger.fail_notification(notification_id)
+        note = self.ledger.get_notification(notification_id)
+
+        assert note is not None
+        self.assertEqual(note["status"], "responded")
+        self.assertEqual([item["action"] for item in note["actions"]], ["approve"])
+
+    def test_an_explicit_id_attaches_to_a_failed_row(self) -> None:
+        notification = {"title": "Failed", "message": "f", "tag": "t1", "group": "g1"}
+        notification_id = self.ledger.begin_notification(notification)
+        self.ledger.fail_notification(notification_id)
+
+        attached = self.ledger.record_action(
+            {
+                "action": "approve",
+                "tag": "t1",
+                "notification_id": notification_id,
+                "event": {},
+            }
+        )
+        note = self.ledger.get_notification(notification_id)
+
+        self.assertEqual(attached["notification_id"], notification_id)
+        assert note is not None
+        self.assertEqual(note["status"], "responded")
+        self.assertEqual([item["action"] for item in note["actions"]], ["approve"])
+
 
 class NotifyAttemptProperties(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmpdir = TemporaryDirectory()
         self.fake = FakeHomeAssistant()
-        self.app = create_app(make_config(Path(self.tmpdir.name)), ha_client=self.fake)
+        self.app = create_app(
+            make_config(Path(self.tmpdir.name)),
+            ha_client=cast(HomeAssistantClient, self.fake),
+        )
         self.client = TestClient(TestServer(self.app))
         await self.client.start_server()
 
@@ -425,7 +524,7 @@ class NotifyAttemptProperties(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.tmpdir.cleanup()
 
-    async def test_a_failed_attempt_makes_one_call_and_writes_no_row(self) -> None:
+    async def test_a_failed_attempt_makes_one_call_and_keeps_a_failed_row(self) -> None:
         self.fake.mode = "timeout"
         timeout = await self.client.post(
             "/v1/notify/joe",
@@ -439,11 +538,24 @@ class NotifyAttemptProperties(unittest.IsolatedAsyncioTestCase):
             headers=AUTH,
         )
         listed = await self.client.get("/v1/notifications", headers=AUTH)
+        notes = (await listed.json())["notifications"]
+        recorded = await self.client.post(
+            "/v1/notifications/actions",
+            json={"action": "approve", "tag": "t1", "event": {"n": 1}},
+            headers=AUTH,
+        )
+        recorded_body = await recorded.json()
+        again = await self.client.get("/v1/notifications", headers=AUTH)
+        after = (await again.json())["notifications"]
 
         self.assertEqual(timeout.status, 504)
         self.assertEqual(rejected.status, 502)
         self.assertEqual(self.fake.calls, 2)
-        self.assertEqual((await listed.json())["notifications"], [])
+        self.assertEqual([note["id"] for note in notes], [2, 1])
+        self.assertEqual([note["status"] for note in notes], ["failed", "failed"])
+        self.assertEqual(recorded.status, 200)
+        self.assertIsNone(recorded_body["notification_id"])
+        self.assertEqual([note["status"] for note in after], ["failed", "failed"])
 
     async def test_each_successful_post_is_its_own_delivery(self) -> None:
         first = await self.client.post(
@@ -571,7 +683,9 @@ class KnownLedgerGaps(unittest.TestCase):
         release = threading.Event()
         original = NotificationLedger._latest_matching_notification_id
 
-        def pause_after_lookup(this: NotificationLedger, *, tag: str | None, group: str | None) -> Any:
+        def pause_after_lookup(
+            this: NotificationLedger, *, tag: str | None, group: str | None
+        ) -> Any:
             found = original(this, tag=tag, group=group)
             ready.set()
             if not release.wait(timeout=5):
@@ -585,7 +699,9 @@ class KnownLedgerGaps(unittest.TestCase):
                 {"action": "approve", "tag": "t1", "group": "g1", "event": {"n": 1}}
             )
 
-        with patch.object(NotificationLedger, "_latest_matching_notification_id", pause_after_lookup):
+        with patch.object(
+            NotificationLedger, "_latest_matching_notification_id", pause_after_lookup
+        ):
             worker = threading.Thread(target=record)
             worker.start()
             if not ready.wait(timeout=5):
@@ -604,18 +720,10 @@ class KnownLedgerGaps(unittest.TestCase):
 
 
 class TapDuringAccept(unittest.IsolatedAsyncioTestCase):
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "notify_recipient records the row after Home Assistant accepts. "
-            "A tap in that window stays unattached and the row stays sent. "
-            "See specs/notification/traces/tap-before-record.txt."
-        ),
-    )
-    async def test_tap_during_accept_is_visible_on_the_notification(self) -> None:
-        tmpdir = TemporaryDirectory()
-        self.addCleanup(tmpdir.cleanup)
-        ledger = NotificationLedger(str(Path(tmpdir.name) / "notifications.sqlite3"))
+    async def asyncSetUp(self) -> None:
+        self.tmpdir = TemporaryDirectory()
+        self.ledger = NotificationLedger(str(Path(self.tmpdir.name) / "notifications.sqlite3"))
+        ledger = self.ledger
 
         class AcceptThenTap:
             async def send_notification(
@@ -626,22 +734,45 @@ class TapDuringAccept(unittest.IsolatedAsyncioTestCase):
                 )
                 return "ctx"
 
-        app = create_app(
-            make_config(Path(tmpdir.name)),
-            ha_client=AcceptThenTap(),
-            ledger=ledger,
+        self.app = create_app(
+            make_config(Path(self.tmpdir.name)),
+            ha_client=cast(HomeAssistantClient, AcceptThenTap()),
+            ledger=self.ledger,
         )
-        client = TestClient(TestServer(app))
-        await client.start_server()
-        self.addCleanup(client.close)
-        response = await client.post(
+        self.client = TestClient(TestServer(self.app))
+        await self.client.start_server()
+
+    async def asyncTearDown(self) -> None:
+        await self.client.close()
+        self.tmpdir.cleanup()
+
+    async def _notify(self) -> tuple[Any, dict[str, Any]]:
+        response = await self.client.post(
             "/v1/notify/joe",
             json={"title": "Incident", "message": "disk", "tag": "t1", "group": "g1"},
             headers=AUTH,
         )
-        listed = await client.get("/v1/notifications?tag=t1", headers=AUTH)
+        listed = await self.client.get("/v1/notifications?tag=t1", headers=AUTH)
         note = (await listed.json())["notifications"][0]
+        return response, note
+
+    async def test_tap_during_the_call_is_attached(self) -> None:
+        response, note = await self._notify()
 
         self.assertEqual(response.status, 200)
-        self.assertEqual(note["status"], "responded")
         self.assertEqual([item["action"] for item in note["actions"]], ["approve"])
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "finish_notification writes status sent with no status predicate, "
+            "so a tap that attached during the pending window is stored and "
+            "the row is sent. See specs/notification/traces/finish-clobbers-responded.txt."
+        ),
+    )
+    async def test_tap_during_the_call_stays_responded(self) -> None:
+        _response, note = await self._notify()
+
+        self.assertEqual([item["action"] for item in note["actions"]], ["approve"])
+        self.assertEqual(note["status"], "responded")
+        self.assertTrue(responded_matches_actions([note]))

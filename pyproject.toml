@@ -15,7 +15,6 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
-  "hypothesis>=6.100,<7",
   "pytest>=8,<9",
   "hypothesis>=6.170.24,<7",
 ]
