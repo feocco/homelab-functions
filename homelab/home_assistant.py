@@ -16,7 +16,14 @@ from dataclasses import dataclass
 from typing import Any, Self
 from urllib.parse import urlsplit, urlunsplit
 
-from aiohttp import ClientSession, ClientTimeout, ClientWebSocketResponse, WSMsgType
+from aiohttp import (
+    ClientConnectionError,
+    ClientError,
+    ClientSession,
+    ClientTimeout,
+    ClientWebSocketResponse,
+    WSMsgType,
+)
 
 EventHandler = Callable[[dict[str, Any]], Awaitable[None]]
 LOGGER = logging.getLogger(__name__)
@@ -24,6 +31,23 @@ LOGGER = logging.getLogger(__name__)
 
 class HomeAssistantError(RuntimeError):
     """Raised when Home Assistant configuration, auth, or WebSocket calls fail."""
+
+
+def failure_reason(exc: BaseException) -> str:
+    """Stable code for a Home Assistant failure.
+
+    Log this code. Do not pass ``exc`` to a logger or set ``exc_info``:
+    connector messages embed the Home Assistant host, and scraped logs
+    treat that text as an incident.
+    """
+
+    if isinstance(exc, (TimeoutError, OSError, ClientConnectionError)):
+        return "connect_failed"
+    if isinstance(exc, ClientError):
+        return "client_error"
+    if isinstance(exc, HomeAssistantError):
+        return "home_assistant_unavailable"
+    return "unavailable"
 
 
 @dataclass(frozen=True)
@@ -270,8 +294,8 @@ class HomeAssistantWebSocketClient:
             task.result()
         except asyncio.CancelledError:
             return
-        except Exception:
-            LOGGER.exception("Home Assistant event handler failed")
+        except Exception as exc:
+            LOGGER.warning("Home Assistant event handler failed code=%s", failure_reason(exc))
 
 
 def websocket_url(ha_url: str) -> str:

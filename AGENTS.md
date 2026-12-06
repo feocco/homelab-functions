@@ -174,3 +174,4 @@ multi-judge fan-out unless Joe asks.
 | Rule | What stops it |
 | --- | --- |
 | One Home Assistant WebSocket client. Notify calls use `HomeAssistantWebSocketClient`. | `SingleHomeAssistantClientTests` in `tests/test_home_assistant.py` |
+| Home Assistant failure logs use `failure_reason(exc)`, never the exception text or `exc_info`. | `tests/test_ha_failure_logs.py` |

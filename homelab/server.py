@@ -76,7 +76,12 @@ from .github_pr_review import (
     normalize_private_key,
     validate_pr_review_payload,
 )
-from .home_assistant import HomeAssistantConfig, HomeAssistantError, HomeAssistantWebSocketClient
+from .home_assistant import (
+    HomeAssistantConfig,
+    HomeAssistantError,
+    HomeAssistantWebSocketClient,
+    failure_reason,
+)
 from .notification_ledger import NotificationLedger
 from .pebble_archive import PebbleAudioArchive
 from .pebble import (
@@ -797,8 +802,8 @@ async def start_catchup_sweeper(app: web.Application) -> None:
                 removed = await asyncio.shield(sweep)
                 if removed:
                     LOGGER.info("catch-up sweeper removed=%s", removed)
-            except Exception:
-                LOGGER.exception("catch-up sweeper failed")
+            except Exception as exc:
+                LOGGER.warning("catch-up sweeper failed code=%s", failure_reason(exc))
             await asyncio.sleep(CATCHUP_SWEEP_INTERVAL_SECONDS)
 
     app[CATCHUP_SWEEPER_TASK_KEY] = asyncio.create_task(sweep_forever(), name="catchup-sweeper")
@@ -1210,7 +1215,7 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
     except HomeAssistantError as exc:
         if notification_id is not None:
             ledger.fail_notification(notification_id)
-        LOGGER.warning("Home Assistant notification failed: %s", exc)
+        LOGGER.warning("Home Assistant notification failed code=%s", failure_reason(exc))
         return error_response(
             HTTPStatus.BAD_GATEWAY,
             "ha_error",
@@ -1501,8 +1506,12 @@ async def _acknowledge_approval(app: web.Application, notification: dict[str, An
     }
     try:
         await app[HA_CLIENT_KEY].send_notification(service_data, notify_service=notify_service)
-    except Exception:
-        LOGGER.warning("Failed to replace approved notification tag=%s", tag, exc_info=True)
+    except Exception as exc:
+        LOGGER.warning(
+            "Failed to replace approved notification tag=%s code=%s",
+            tag,
+            failure_reason(exc),
+        )
 
 
 async def _capture_recorded_reply(
@@ -1537,7 +1546,7 @@ def catalog_response(path: str, label: str) -> web.Response:
     try:
         return web.json_response(load_json_file(path))
     except CatalogError as exc:
-        LOGGER.warning("%s unavailable at %s: %s", label, path, exc)
+        LOGGER.warning("%s unavailable at %s", label, path)
         return error_response(
             HTTPStatus.SERVICE_UNAVAILABLE,
             "catalog_unavailable",
@@ -1667,7 +1676,7 @@ async def report_credit(request: web.Request) -> web.Response:
         )
     except HomeAssistantError as exc:
         detail = _detail_without_token(request, exc)
-        LOGGER.warning("credit alert notification failed: %s", detail)
+        LOGGER.warning("credit alert notification failed code=%s", failure_reason(exc))
         return error_response(
             HTTPStatus.BAD_GATEWAY,
             "ha_error",
