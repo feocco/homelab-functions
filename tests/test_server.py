@@ -16,7 +16,6 @@ from homelab.server import (
     split_ha_notify_service,
     validate_notification_payload,
     validate_workflow_report_payload,
-    websocket_url,
 )
 
 
@@ -134,12 +133,6 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(
             split_ha_notify_service("notify.mobile_app_pixel"),
             ("notify", "mobile_app_pixel"),
-        )
-
-    def test_builds_websocket_url(self):
-        self.assertEqual(
-            websocket_url("https://example.ui.nabu.casa"),
-            "wss://example.ui.nabu.casa/api/websocket",
         )
 
     def test_validates_workflow_report_payload(self):

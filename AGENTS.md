@@ -168,3 +168,9 @@ Callers and their ledger conventions live in `CONSUMERS` in
 
 One implementer and one reviewer. Do not start an arena, a swarm, or a
 multi-judge fan-out unless Joe asks.
+
+## Enforced rules
+
+| Rule | What stops it |
+| --- | --- |
+| One Home Assistant WebSocket client. Notify calls use `HomeAssistantWebSocketClient`. | `SingleHomeAssistantClientTests` in `tests/test_home_assistant.py` |
