@@ -263,6 +263,7 @@ def _log_delivery(feedback_id: int, delivery: dict[str, Any]) -> None:
     attempts = delivery["attempts"]
     last_error = delivery.get("last_error") or ""
     message = f"feedback webhook feedback_id={feedback_id} status={status} attempts={attempts}"
+    # Scrapers match an empty error= field even when the webhook was delivered.
     if last_error:
         message = f"{message} error={last_error}"
     if status == "delivered":
