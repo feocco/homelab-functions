@@ -33,14 +33,17 @@ These surfaces are generated from that registry:
 - the `HomelabFunctionsClient` method and the module-level helper
 - the MCP tool served by `python3 -m homelab.mcp_server`
 - the operation card on `GET /docs`, with HTTP, Python, and MCP examples
+- the Markdown index at `/llms.txt`
 
 The plugin skill in `skills/homelab-functions/SKILL.md` names every action.
 `tests/test_access_vector_parity.py` checks all of these surfaces against an
 independent copy of the contract. It also runs each documented example through
 the real client to prove that the three call shapes send the same request.
 
-`/health`, `/docs`, and `/openapi.json` stay public. They are listed in
-`homelab.access.PUBLIC_ENDPOINTS`, not in the registry.
+`/health`, `/docs`, `/openapi.json`, and `/llms.txt` stay unauthenticated at
+the process. They are listed in `homelab.access.PUBLIC_ENDPOINTS`, not in the
+registry. On the public hostname, `/docs`, `/openapi.json`, and `/llms.txt`
+sit behind Authentik forward-auth; `/health` and `/v1/*` bypass it.
 
 ## Callers
 

@@ -229,6 +229,7 @@ class AppTests(AioHTTPTestCase):
         self.assertIn("text/html", response.headers["Content-Type"])
         self.assertIn("homelab-functions", body)
         self.assertIn("/openapi.json", body)
+        self.assertIn("/llms.txt", body)
         self.assertIn("Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN", body)
         self.assertIn("does not store tokens", body)
 
@@ -249,6 +250,17 @@ class AppTests(AioHTTPTestCase):
             [{"bearerAuth": []}],
         )
         self.assertIn("bearerAuth", payload["components"]["securitySchemes"])
+
+    async def test_llms_txt(self):
+        from homelab.docs_page import render_llms_txt
+
+        response = await self.client.request("GET", "/llms.txt")
+        body = await response.text()
+
+        self.assertEqual(response.status, 200)
+        self.assertIn("text/markdown", response.headers["Content-Type"])
+        self.assertEqual(body, render_llms_txt())
+        self.assertIn("notify_joe", body)
 
     async def test_catalog_services_requires_bearer_token(self):
         response = await self.client.request("GET", "/v1/catalog/services")

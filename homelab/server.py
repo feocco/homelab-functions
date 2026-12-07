@@ -44,7 +44,7 @@ from .credits import (
     reduce_credit_state,
     reduction_payload,
 )
-from .docs_page import DOCS_HEADERS, service_docs_html
+from .docs_page import DOCS_HEADERS, render_llms_txt, service_docs_html
 from .feedback import (
     APPROVE_TEXT,
     FEEDBACK_WEBHOOK_KEY_ENV,
@@ -695,6 +695,7 @@ def _register_public_routes(app: web.Application) -> None:
         "/health": health,
         "/docs": docs,
         "/openapi.json": openapi,
+        "/llms.txt": llms_txt,
         "/v1/feedback/widget.js": feedback_widget,
     }
     declared = {endpoint.path for endpoint in PUBLIC_ENDPOINTS}
@@ -1198,6 +1199,15 @@ async def docs(_request: web.Request) -> web.Response:
 
 async def openapi(_request: web.Request) -> web.Response:
     return web.json_response(service_openapi())
+
+
+async def llms_txt(_request: web.Request) -> web.Response:
+    return web.Response(
+        text=render_llms_txt(),
+        content_type="text/markdown",
+        charset="utf-8",
+        headers={"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"},
+    )
 
 
 async def health(request: web.Request) -> web.Response:

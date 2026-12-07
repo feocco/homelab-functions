@@ -120,7 +120,12 @@ def test_pull_request_workflow_is_read_only_and_runs_the_suite():
     assert indented_block(workflow, "permissions:") == ["  contents: read"]
     test_job = indented_block(workflow, "  test:")
     assert "    runs-on: ubuntu-latest" in test_job
-    assert run_lines(test_job) == ["run: scripts/verify --job test"]
+    assert run_lines(test_job) == [
+        "run: npm install -g @mermaid-js/mermaid-cli@12.2.0",
+        "run: scripts/verify --job test",
+    ]
+    assert "actions/setup-node@" in "\n".join(test_job)
+
     assert "    permissions:" not in test_job
     assert "if:" not in workflow
     assert "continue-on-error:" not in workflow
