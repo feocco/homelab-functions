@@ -393,8 +393,6 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
             )
         feedback = True
     elif not explicit_feedback and len(normalized_buttons) > caller_button_limit(True, normalized_buttons):
-        # Existing callers that already use all three action slots keep
-        # working unchanged; they just do not get the default Feedback action.
         feedback = False
     validated["feedback"] = feedback
     limit = caller_button_limit(feedback, normalized_buttons)
