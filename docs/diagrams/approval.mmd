@@ -1,0 +1,11 @@
+sequenceDiagram
+    participant Agent
+    participant Broker as homelab-functions
+    participant HA as HA notify service
+    Agent->>Broker: notify_joe with approval
+    Broker->>HA: mobile push
+    Broker-->>Agent: 200, notification id
+    HA->>Broker: notification action
+    Note over Broker: append to the ledger
+    Agent->>Broker: list_notifications by group and tag
+    Broker-->>Agent: approved

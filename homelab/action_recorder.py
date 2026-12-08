@@ -137,7 +137,6 @@ class NotificationActionRecorder:
         try:
             establish.result()
         except asyncio.CancelledError:
-            # The handshake task was cancelled without this loop being cancelled.
             raise TimeoutError from None
         try:
             self._mark_connected()

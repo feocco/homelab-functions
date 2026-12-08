@@ -7,6 +7,7 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import threading
@@ -29,7 +30,7 @@ from homelab.server import Config, HomeAssistantError, create_app
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "parity-token-do-not-leak"
-PUBLIC_PATHS = ("/health", "/docs", "/openapi.json", "/v1/feedback/widget.js")
+PUBLIC_PATHS = ("/health", "/docs", "/openapi.json", "/llms.txt", "/v1/feedback/widget.js")
 TIMESTAMP = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$"
 
 STRING = {"type": "string"}
@@ -1487,6 +1488,23 @@ class OpenAPITests(unittest.IsolatedAsyncioTestCase):
         catalog = await self.http.get("/v1/catalog/services")
         self.assertEqual(catalog.status, 401)
 
+    async def test_llms_txt_is_generated_from_the_registry(self):
+        from homelab.docs_page import render_llms_txt
+
+        response = await self.http.get("/llms.txt")
+        body = await response.text()
+        self.assertEqual(response.status, 200)
+        self.assertIn("text/markdown", response.headers["Content-Type"])
+        self.assertEqual(body, render_llms_txt())
+        self.assertIn("# homelab-functions", body)
+        self.assertIn("Base URL: https://homelab-functions.home.feocco.com/", body)
+        for operation in ACCESS_VECTOR:
+            self.assertIn(operation.operation_id, body)
+            self.assertIn(operation.summary, body)
+        for operation in HTTP_ONLY_OPERATIONS:
+            self.assertIn(operation.operation_id, body)
+        self.assertNotRegex(body, r"/v1/[A-Za-z0-9_{}.-]+")
+
     async def test_every_registry_route_rejects_missing_bearer(self):
         self.assertEqual(len(ACCESS_VECTOR), len(EXPECTED_IDS))
         for operation in ACCESS_VECTOR:
@@ -2518,6 +2536,30 @@ class ServiceDocsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(recipes), [item["slug"] for item in EXPECTED_CALLERS])
 
 
+MERMAID_BLOCK = re.compile(r"```mermaid\n(.*?)```", re.S)
+README_IMAGE = re.compile(r"![^\]]*\]\((docs/diagrams/[^)]+)\)")
+MMDC_PACKAGE = "@mermaid-js/mermaid-cli@12.2.0"
+INSTALL_HINTS = re.compile(
+    r"pip install|docker\s|\.env\b|HOMELAB_FUNCTIONS_TOKEN",
+)
+
+
+def mermaid_blocks(text: str) -> list[str]:
+    return MERMAID_BLOCK.findall(text)
+
+
+def mmdc_command() -> list[str]:
+    mmdc = shutil.which("mmdc")
+    if mmdc:
+        return [mmdc]
+    npx = shutil.which("npx")
+    if npx:
+        return [npx, "-y", MMDC_PACKAGE]
+    raise FileNotFoundError(
+        "mmdc not found; install @mermaid-js/mermaid-cli (or npx) so README Mermaid blocks can be parsed"
+    )
+
+
 class ReadmeContractTests(unittest.TestCase):
     def test_readme_points_at_the_live_docs(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -2532,6 +2574,101 @@ class ReadmeContractTests(unittest.TestCase):
             [],
             "README must not list /v1 routes; those belong on GET /docs so they cannot drift",
         )
+
+    def test_readme_has_no_install_or_environment_detail(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIsNone(
+            INSTALL_HINTS.search(readme),
+            "README must not include install or environment detail; that belongs in AGENTS.md",
+        )
+
+    def test_readme_relative_links_resolve(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        missing = []
+        for target in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", readme):
+            if target.startswith(("http://", "https://")):
+                continue
+            if not (ROOT / "README.md").parent.joinpath(target).resolve().exists():
+                missing.append(target)
+        self.assertEqual(missing, [])
+
+    def test_architecture_diagram_covers_every_consumer(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        covered: set[str] = set()
+        for match in re.findall(r"%% covers: (.*)", readme):
+            covered.update(item.strip() for item in match.split(",") if item.strip())
+        expected = {consumer.slug for consumer in CONSUMERS}
+        self.assertEqual(covered, expected)
+
+    def test_readme_mermaid_sources_match_checked_in_files(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        blocks = mermaid_blocks(readme)
+        self.assertEqual(len(blocks), 2, "README should contain the overview and approval diagrams")
+        overview = (ROOT / "docs" / "diagrams" / "overview.mmd").read_text(encoding="utf-8")
+        approval = (ROOT / "docs" / "diagrams" / "approval.mmd").read_text(encoding="utf-8")
+        self.assertEqual(blocks[0], overview)
+        self.assertEqual(blocks[1], approval)
+        images = README_IMAGE.findall(readme)
+        self.assertEqual(
+            images,
+            ["docs/diagrams/overview.png", "docs/diagrams/approval.png"],
+        )
+        for relative in (
+            "docs/diagrams/overview.png",
+            "docs/diagrams/overview.svg",
+            "docs/diagrams/approval.png",
+            "docs/diagrams/approval.svg",
+        ):
+            path = ROOT / relative
+            self.assertTrue(path.is_file(), relative)
+            self.assertGreater(path.stat().st_size, 1024, relative)
+            if relative.endswith(".png"):
+                self.assertTrue(path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), relative)
+            else:
+                text = path.read_text(encoding="utf-8")
+                self.assertTrue("<svg" in text, relative)
+
+    def test_readme_mermaid_blocks_parse_with_mmdc(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        blocks = mermaid_blocks(readme)
+        self.assertGreaterEqual(len(blocks), 2)
+        try:
+            command = mmdc_command()
+        except FileNotFoundError as exc:
+            self.fail(str(exc))
+        with TemporaryDirectory() as tmp:
+            puppeteer = Path(tmp) / "puppeteer.json"
+            puppeteer.write_text(
+                '{"args":["--no-sandbox","--disable-setuid-sandbox"]}',
+                encoding="utf-8",
+            )
+            for index, source in enumerate(blocks):
+                input_path = Path(tmp) / f"{index}.mmd"
+                output_path = Path(tmp) / f"{index}.svg"
+                input_path.write_text(source, encoding="utf-8")
+                result = subprocess.run(
+                    [
+                        *command,
+                        "-i",
+                        str(input_path),
+                        "-o",
+                        str(output_path),
+                        "-p",
+                        str(puppeteer),
+                        "-q",
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                self.assertEqual(
+                    result.returncode,
+                    0,
+                    f"mmdc failed on README mermaid block {index}: {result.stderr or result.stdout}",
+                )
+                self.assertTrue(output_path.is_file())
+                self.assertGreater(output_path.stat().st_size, 100)
 
 
 class CallerMatrixTests(unittest.TestCase):

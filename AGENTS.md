@@ -1,5 +1,25 @@
 # AGENTS.md
 
+[README.md](README.md) is the architecture overview: a typed action registry,
+an append-only notification ledger, and one operation in three bindings (REST,
+Python client, MCP). This file maps that model to the code and lists the rules
+that are easy to get wrong. Per-operation reference is generated (`GET /docs`,
+`GET /openapi.json`, `GET /llms.txt`); do not restate it.
+
+## Code map
+
+| Idea in the README | Where it lives |
+| --- | --- |
+| Typed action registry | `ACCESS_VECTOR` in `homelab/access.py` (single source of truth) |
+| REST binding | `homelab/server.py`, routes built from the registry |
+| Python client binding | `homelab/client.py` (`HomelabFunctionsClient`) |
+| MCP server binding | `homelab/mcp_server.py` |
+| Generated reference | `homelab/docs_page.py` renders `GET /docs` and `GET /llms.txt` from the registry |
+| Who calls what, and their ledger labels | `CONSUMERS` in `homelab/consumers.py` |
+| Append-only notification ledger | `homelab/notification_ledger.py`, `feedback_ledger.py`; notification actions via `action_recorder.py` and `notification_actions.py` |
+| HA notify services | `homelab/home_assistant.py` |
+| Credits, catch-up, PR reviews, Pebble | `credits.py`, `catchup.py`, `github_pr_review.py`, `pebble.py` and `pebble_archive.py` |
+
 ## Repo-specific decisions
 
 - The deployed server should expose only specific reusable actions, such as
@@ -28,7 +48,10 @@ Then start the broker:
 
 The process listens on `SERVICE_HOST` and `SERVICE_PORT`. The defaults are
 `0.0.0.0` and `8091`. Open `http://127.0.0.1:8091/docs` for the live
-reference. `GET /health` and `GET /openapi.json` are also public.
+reference. `GET /health`, `GET /openapi.json`, and `GET /llms.txt` are also
+unauthenticated at the process. On the public hostname, `/docs`,
+`/openapi.json`, and `/llms.txt` sit behind Authentik forward-auth; `/health`
+and `/v1/*` bypass it.
 
 The stdio MCP server is:
 
@@ -48,7 +71,9 @@ scripts/verify --job lint # one job; --list prints them
 `scripts/verify` installs `.[test,lint]` into a fresh venv under
 `~/.cache/eng-gates/venv` (CI uses `.venv`), so a local pass means the CI
 `test` and `lint` jobs pass. Each of those jobs, and the Destructive migration
-guard, has one run step: `scripts/verify --job NAME`.
+guard, has one run step: `scripts/verify --job NAME`. The `test` job also
+needs `@mermaid-js/mermaid-cli` (or `npx`) so `ReadmeContractTests` can parse
+the README Mermaid blocks.
 
 Before `git push` or `gh pr create` in a Cursor session, the shared eng-gates
 hook (`.cursor/hooks/pre-pr-gate`, pinned in `.cursor/hooks/eng-gates.lock`)
@@ -59,8 +84,10 @@ Do not edit the hook files here; change feocco/eng-gates and sync.
 `scripts/install-hooks` adds the same gate as a git pre-push hook.
 
 `tests/test_access_vector_parity.py` fails when the registry, routes,
-client, MCP tools, `/docs` page, caller matrix, or plugin skill drift
-apart.
+client, MCP tools, `/docs` page, `/llms.txt`, caller matrix, or plugin skill
+drift apart. `ReadmeContractTests` also fails when a new `CONSUMERS` entry is
+missing from the README architecture diagram, when a Mermaid block does not
+parse, or when a checked-in diagram image is missing.
 
 ## Local verification
 
@@ -97,13 +124,15 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
 - That action must have a matching HTTP route and OpenAPI operation, a
   `HomelabFunctionsClient` method, an MCP tool, a plugin skill entry, and
   behavior-level coverage in `tests/test_access_vector_parity.py`.
-- `/health`, `/docs`, and `/openapi.json` stay public and outside the
-  registry.
+- `/health`, `/docs`, `/openapi.json`, and `/llms.txt` stay unauthenticated
+  at the process and outside the registry. On the public hostname the last
+  three sit behind Authentik forward-auth.
 - `POST /v1/pebble` is the one HTTP-only exception. It lives in
   `HTTP_ONLY_OPERATIONS`, not `ACCESS_VECTOR`, because the ring posts
   multipart audio and authenticates with `PEBBLE_RING_TOKEN`. Do not give
   it a `HomelabFunctionsClient` method or an MCP tool. OpenAPI, `GET
-  /docs`, and `tests/test_access_vector_parity.py` still have to name it.
+  /docs`, `GET /llms.txt`, and `tests/test_access_vector_parity.py` still
+  have to name it.
 - Feedback is a shared ledger, not a notification-only route and not an LLM
   feature. `POST /v1/feedback` accepts `kind` `notification`, `ui`, or `voice`.
   Notification replies use `kind=notification` and the notification id.
@@ -118,7 +147,7 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
 - `GET /v1/feedback/widget.js` is public and must not contain a broker token.
   The widget posts to the embedding page's origin. Reader
   (`reader.home.feocco.com`, Authentik OIDC) must proxy that POST and add the
-  existing bearer on the server. This service stays `route_auth: api_token`.
+  existing bearer on the server. Protected `/v1/*` actions stay bearer-token authenticated; the hostname uses Authentik forward-auth with `/v1/*` and `/health` bypassed.
 - Press count stays inside that relay. `single-click-hold` keeps
   `GROK_PEBBLE_WEBHOOK_URL` and `GROK_PEBBLE_WEBHOOK_KEY`. `double-click-hold`
   uses `GROK_PEBBLE_WORK_WEBHOOK_URL` and `GROK_PEBBLE_WORK_WEBHOOK_KEY`.
@@ -158,11 +187,19 @@ Callers and their ledger conventions live in `CONSUMERS` in
 - Add class-level usage examples when lifecycle matters, such as async
   context managers.
 - Keep `/docs` recipes for end-to-end workflows. Keep docstrings for
-  call-site usage. Do not list `/v1` routes in the README.
+  call-site usage. Do not list `/v1` routes in the README. `GET /llms.txt`
+  is generated from the registry; do not hand-edit it.
+- The README is an architecture overview. It has no install steps, routes,
+  or environment variables. When you add a caller, update the `%% covers`
+  markers on the architecture diagram in the same PR. `ReadmeContractTests`
+  fails if a caller is missing, if a Mermaid block does not parse, or if a
+  checked-in PNG or SVG is missing.
 - Use `homelab.HomeAssistantWebSocketClient` for new Python Home Assistant
   integrations.
 - Keep comments only when they record a non-obvious reason the code cannot
   show.
+- Deploys are owned by feocco/homelab-config.
+- This repo is public. No secrets, personal data, IPs, or webhook URLs.
 
 ## pstack
 
@@ -174,3 +211,4 @@ multi-judge fan-out unless Joe asks.
 | Rule | What stops it |
 | --- | --- |
 | One Home Assistant WebSocket client. Notify calls use `HomeAssistantWebSocketClient`. | `SingleHomeAssistantClientTests` in `tests/test_home_assistant.py` |
+| Log lines omit `error=` unless the reason is non-empty. | `FeedbackLogFormatTests` and `FeedbackWebhookLogTests` in `tests/test_feedback.py` |

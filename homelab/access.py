@@ -258,6 +258,7 @@ PUBLIC_ENDPOINTS: tuple[PublicEndpoint, ...] = (
     PublicEndpoint("GET", "/health", "Report service health and notification recorder status."),
     PublicEndpoint("GET", "/docs", "This reference page."),
     PublicEndpoint("GET", "/openapi.json", "OpenAPI 3.1 document for every protected action."),
+    PublicEndpoint("GET", "/llms.txt", "Markdown index of every protected action, for agents."),
     PublicEndpoint(
         "GET",
         "/v1/feedback/widget.js",
