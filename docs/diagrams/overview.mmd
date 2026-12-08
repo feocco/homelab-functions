@@ -1,0 +1,32 @@
+flowchart LR
+    subgraph callers["Callers"]
+        direction TB
+        A1["Assistants and reviewers"]
+        %% covers: rosie, second-eye
+        A2["Incident and repair agents"]
+        %% covers: homelab-sre-agent
+        A3["Household automations"]
+        %% covers: household-workflows
+        A4["Runtime checkers and monitors"]
+        %% covers: runtime-checkers, homelab-monitor, credit-watch, pirate-radio
+    end
+
+    subgraph core["homelab-functions"]
+        direction TB
+        R["Typed action registry"]
+        C["Service catalog"]
+        L[("Append-only notification ledger")]
+        R --> C
+        R --> L
+    end
+
+    subgraph downstream["Downstream"]
+        direction TB
+        G["GitHub App"]
+        P["HA notify services"]
+    end
+
+    callers -->|"REST, Python client, or MCP"| R
+    R --> G
+    R --> P
+    P -->|"notification actions"| L

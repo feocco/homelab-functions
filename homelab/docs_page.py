@@ -3,6 +3,7 @@
 Operation cards come from `ACCESS_VECTOR`; the caller matrix and recipes come
 from `CONSUMERS`. The page carries a Content-Security-Policy that blocks all
 network calls from the browser, so it cannot run authenticated requests.
+`render_llms_txt` is the same registry, as Markdown, for `GET /llms.txt`.
 """
 
 from __future__ import annotations
@@ -749,7 +750,8 @@ def _main() -> str:
       <tr>{_cell("Call shape", "MCP")}{_cell("Entry point", _code("python3 -m homelab.mcp_server"))}{_cell("Name of the action", "Tool named after the operation id")}</tr>
     </tbody>
   </table></div>
-  <p>Machine-readable schema: <a href="/openapi.json"><code>/openapi.json</code></a>. Liveness:
+  <p>Machine-readable schema: <a href="/openapi.json"><code>/openapi.json</code></a>.
+  Agent index: <a href="/llms.txt"><code>/llms.txt</code></a>. Liveness:
   <a href="/health"><code>/health</code></a> returns <code>status: ok</code>.</p>
 </section>
 
@@ -1194,6 +1196,62 @@ def _sha256(source: str) -> str:
     return "'sha256-" + base64.b64encode(hashlib.sha256(source.encode("utf-8")).digest()).decode() + "'"
 
 
+def render_llms_txt() -> str:
+    """Return the `GET /llms.txt` Markdown index, generated from the access registry."""
+
+    lines = [
+        f"# {TITLE}",
+        "",
+        (
+            "> A typed-action RPC broker for shared homelab operations "
+            "(notifications, feedback, service catalog, workflow reports, "
+            "pull-request reviews, catch-up, credits). Not a Home Assistant proxy."
+        ),
+        "",
+        "Base URL: https://homelab-functions.home.feocco.com/",
+        "",
+        (
+            "Each registry operation is exposed as a REST endpoint, a Python client "
+            "method, and an MCP tool, all named by the same operation id."
+        ),
+        "",
+    ]
+    by_domain: dict[str, list[str]] = {}
+    for operation in ACCESS_VECTOR:
+        by_domain.setdefault(operation.domain, []).append(
+            f"- [{operation.operation_id}](docs#op-{operation.operation_id}): {operation.summary}"
+        )
+    for domain, items in by_domain.items():
+        lines += [f"## {domain}", "", *items, ""]
+    if HTTP_ONLY_OPERATIONS:
+        lines += ["## Pebble ring", ""]
+        for operation in HTTP_ONLY_OPERATIONS:
+            lines.append(
+                f"- [{operation.operation_id}](docs#op-{operation.operation_id}): "
+                f"{operation.summary}"
+            )
+        lines.append("")
+    lines += [
+        "## Contract",
+        "",
+        "- [OpenAPI](openapi.json): machine-readable schema for every protected action",
+        "- [API reference](docs): generated reference with examples and recipes",
+        "",
+        "## Working on the code",
+        "",
+        (
+            "- [AGENTS.md](https://github.com/feocco/homelab-functions/blob/main/AGENTS.md): "
+            "commands, rules, and invariants"
+        ),
+        (
+            "- [Architecture](https://github.com/feocco/homelab-functions/blob/main/docs/architecture.md): "
+            "design rationale and the caller table"
+        ),
+        "",
+    ]
+    return "\n".join(lines)
+
+
 DOCS_HEADERS: Mapping[str, str] = {
     "Content-Security-Policy": "; ".join(
         (
@@ -1237,6 +1295,7 @@ def service_docs_html() -> str:
         f'<span class="version">v{escape(VERSION)}</span>'
         '<div class="topbar-links">'
         '<a class="hide-xs" href="/openapi.json">OpenAPI</a>'
+        '<a class="hide-xs" href="/llms.txt">llms.txt</a>'
         '<a class="hide-sm" href="/health">Health</a>'
         '<button type="button" class="theme-toggle" id="theme-toggle">'
         f'{_THEME_ICON}<span class="sr-only">Toggle light and dark theme</span></button>'
