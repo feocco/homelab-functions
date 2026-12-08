@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import unittest
+from pathlib import Path
 from typing import Any, Self, cast
 from unittest.mock import patch
 
@@ -378,3 +379,50 @@ class NotificationActionRecorderReconnectTests(unittest.IsolatedAsyncioTestCase)
         self.assertEqual(len(logs.records), 1)
         self.assertEqual(logs.records[0].levelno, logging.WARNING)
         self.assertNotIn(HOST, logs.records[0].getMessage())
+
+
+class SingleHomeAssistantClientTests(unittest.IsolatedAsyncioTestCase):
+    def test_only_the_shared_client_opens_a_websocket(self):
+        root = Path(__file__).resolve().parents[1] / "homelab"
+        offenders = []
+        for path in sorted(root.glob("*.py")):
+            if path.name == "home_assistant.py":
+                continue
+            text = path.read_text(encoding="utf-8")
+            if ".ws_connect(" in text or "def websocket_url(" in text:
+                offenders.append(path.name)
+        self.assertEqual(
+            offenders,
+            [],
+            "Open Home Assistant sockets only in "
+            "homelab.home_assistant.HomeAssistantWebSocketClient. "
+            "A second ws_connect missed the sock_connect timeout (commit 0a606a1).",
+        )
+
+    async def test_notify_client_uses_the_shared_handshake_timeout(self):
+        from homelab.server import Config, HomeAssistantClient
+
+        config = Config(
+            ha_url="https://ha.example",
+            ha_long_lived_token="token",
+            ha_notify_joe_service="notify.mobile_app_pixel",
+            ha_notify_jess_service="notify.mobile_app_jess",
+            homelab_functions_token="broker",
+            request_timeout_seconds=4.5,
+        )
+        session = FakeSession(error=RuntimeError("connect failed"))
+        with (
+            patch("homelab.home_assistant.ClientSession", return_value=session) as session_cls,
+            self.assertRaisesRegex(RuntimeError, "connect failed"),
+        ):
+            await HomeAssistantClient(config).call_service(
+                "notify",
+                "mobile_app_pixel",
+                {"message": "hi"},
+            )
+
+        timeout = session_cls.call_args.kwargs["timeout"]
+        self.assertEqual(timeout.total, 4.5)
+        self.assertEqual(timeout.connect, 4.5)
+        self.assertEqual(timeout.sock_connect, 4.5)
+        self.assertTrue(session.closed)

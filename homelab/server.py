@@ -11,9 +11,7 @@ from functools import wraps
 from dataclasses import dataclass, field as dataclass_field
 from http import HTTPStatus
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
-
-from aiohttp import ClientSession, ClientTimeout, WSMsgType, web
+from aiohttp import web
 
 from .access import (
     ACCESS_VECTOR,
@@ -78,7 +76,7 @@ from .github_pr_review import (
     normalize_private_key,
     validate_pr_review_payload,
 )
-from .home_assistant import HomeAssistantConfig
+from .home_assistant import HomeAssistantConfig, HomeAssistantError, HomeAssistantWebSocketClient
 from .notification_ledger import NotificationLedger
 from .pebble_archive import PebbleAudioArchive
 from .pebble import (
@@ -115,10 +113,6 @@ class ValidationError(ValueError):
     def __init__(self, message: str, *, field: str | None = None) -> None:
         super().__init__(message)
         self.field = field
-
-
-class HomeAssistantError(RuntimeError):
-    pass
 
 
 class CatalogError(RuntimeError):
@@ -230,7 +224,19 @@ class Config:
         )
 
 
+def home_assistant_config(config: Config) -> HomeAssistantConfig:
+    """Map broker config onto the one Home Assistant WebSocket client."""
+
+    return HomeAssistantConfig(
+        ha_url=config.ha_url,
+        ha_long_lived_token=config.ha_long_lived_token,
+        request_timeout_seconds=config.request_timeout_seconds,
+    )
+
+
 class HomeAssistantClient:
+    """Send one Home Assistant notify call through HomeAssistantWebSocketClient."""
+
     def __init__(self, config: Config) -> None:
         self.config = config
 
@@ -247,57 +253,8 @@ class HomeAssistantClient:
         service: str,
         service_data: dict[str, Any],
     ) -> dict[str, Any]:
-        ws_url = websocket_url(self.config.ha_url)
-        timeout = ClientTimeout(total=self.config.request_timeout_seconds)
-        async with ClientSession(timeout=timeout) as session:
-            async with session.ws_connect(ws_url) as ws:
-                auth_required = await ws.receive_json()
-                if auth_required.get("type") != "auth_required":
-                    raise HomeAssistantError("Home Assistant did not request WebSocket auth")
-
-                await ws.send_json(
-                    {
-                        "type": "auth",
-                        "access_token": self.config.ha_long_lived_token,
-                    }
-                )
-                auth_response = await ws.receive_json()
-                if auth_response.get("type") != "auth_ok":
-                    message = auth_response.get("message") or auth_response.get("type") or "auth failed"
-                    raise HomeAssistantError(f"Home Assistant auth failed: {message}")
-
-                await ws.send_json(
-                    {
-                        "id": 1,
-                        "type": "call_service",
-                        "domain": domain,
-                        "service": service,
-                        "service_data": service_data,
-                    }
-                )
-
-                while True:
-                    message = await ws.receive()
-                    if message.type == WSMsgType.ERROR:
-                        raise HomeAssistantError("Home Assistant WebSocket failed")
-                    if message.type in (WSMsgType.CLOSED, WSMsgType.CLOSE):
-                        raise HomeAssistantError("Home Assistant closed the WebSocket")
-                    if message.type != WSMsgType.TEXT:
-                        continue
-
-                    payload = message.json()
-                    if payload.get("id") != 1:
-                        continue
-                    if not payload.get("success"):
-                        error = payload.get("error")
-                        if isinstance(error, dict):
-                            error_message = error.get("message") or error.get("code") or "call_service failed"
-                        else:
-                            error_message = "call_service failed"
-                        raise HomeAssistantError(f"Home Assistant call_service failed: {error_message}")
-
-                    result = payload.get("result")
-                    return result if isinstance(result, dict) else {}
+        async with HomeAssistantWebSocketClient(home_assistant_config(self.config)) as client:
+            return await client.call_service(domain, service, service_data)
 
 
 def load_dotenv(path: str = ".env") -> None:
@@ -325,23 +282,6 @@ def split_ha_notify_service(value: str) -> tuple[str, str]:
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ValidationError("HA notify service must look like notify.mobile_app_phone")
     return parts[0], parts[1]
-
-
-def websocket_url(ha_url: str) -> str:
-    parsed = urlsplit(ha_url.rstrip("/"))
-    if parsed.scheme == "https":
-        scheme = "wss"
-    elif parsed.scheme == "http":
-        scheme = "ws"
-    elif parsed.scheme in ("ws", "wss"):
-        scheme = parsed.scheme
-    else:
-        raise ConfigError("HA_URL must start with http://, https://, ws://, or wss://")
-
-    path = parsed.path.rstrip("/")
-    if not path.endswith("/api/websocket"):
-        path = f"{path}/api/websocket"
-    return urlunsplit((scheme, parsed.netloc, path, "", ""))
 
 
 def validate_notification_payload(payload: Any) -> dict[str, Any]:
@@ -781,11 +721,7 @@ def create_app(
     if config.notification_action_recorder_enabled:
         app[ACTION_RECORDER_KEY] = NotificationActionRecorder(
             app[LEDGER_KEY],
-            HomeAssistantConfig(
-                ha_url=config.ha_url,
-                ha_long_lived_token=config.ha_long_lived_token,
-                request_timeout_seconds=config.request_timeout_seconds,
-            ),
+            home_assistant_config(config),
             on_recorded=on_recorded,
         )
         app.on_startup.append(start_action_recorder)

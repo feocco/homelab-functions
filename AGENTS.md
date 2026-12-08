@@ -210,4 +210,5 @@ multi-judge fan-out unless Joe asks.
 
 | Rule | What stops it |
 | --- | --- |
+| One Home Assistant WebSocket client. Notify calls use `HomeAssistantWebSocketClient`. | `SingleHomeAssistantClientTests` in `tests/test_home_assistant.py` |
 | Log lines omit `error=` unless the reason is non-empty. | `FeedbackLogFormatTests` and `FeedbackWebhookLogTests` in `tests/test_feedback.py` |
