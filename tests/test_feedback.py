@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import logging
 import os
@@ -877,7 +878,58 @@ class FeedbackWebhookLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(records), 1)
         self.assertGreaterEqual(records[0].levelno, logging.WARNING)
         self.assertIn("status=not_configured", records[0].getMessage())
-        self.assertIn("error=", records[0].getMessage())
+        self.assertNotIn("error=", records[0].getMessage())
+
+
+def logging_calls_with_error_field(source: str) -> list[int]:
+    """Line numbers of log calls whose format text contains ``error=``.
+
+    Scrapers match that token even when the value is empty. Append it only
+    after a non-empty reason, in ``homelab.feedback._log_delivery``.
+    """
+
+    tree = ast.parse(source)
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not isinstance(func, ast.Attribute):
+            continue
+        if func.attr not in {"debug", "info", "warning", "error", "exception", "critical"}:
+            continue
+        if node.args and _expr_contains_error_field(node.args[0]):
+            lines.append(node.lineno)
+    return lines
+
+
+def _expr_contains_error_field(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return "error=" in node.value
+    if isinstance(node, ast.JoinedStr):
+        return any(
+            isinstance(part, ast.Constant)
+            and isinstance(part.value, str)
+            and "error=" in part.value
+            for part in node.values
+        )
+    return False
+
+
+class FeedbackLogFormatTests(unittest.TestCase):
+    def test_log_calls_do_not_format_an_error_field(self):
+        root = Path(__file__).resolve().parents[1] / "homelab"
+        found: list[str] = []
+        for path in sorted(root.glob("*.py")):
+            lines = logging_calls_with_error_field(path.read_text(encoding="utf-8"))
+            found.extend(f"{path.name}:{line}" for line in lines)
+        self.assertEqual(
+            found,
+            [],
+            "Do not put error= in a log format. Scrapers match an empty error= "
+            "field. Append error=<reason> in homelab.feedback._log_delivery only "
+            "when the reason is non-empty.",
+        )
 
 
 class ApprovalHelperTests(unittest.TestCase):

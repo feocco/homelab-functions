@@ -262,23 +262,14 @@ def _log_delivery(feedback_id: int, delivery: dict[str, Any]) -> None:
     status = delivery["status"]
     attempts = delivery["attempts"]
     last_error = delivery.get("last_error") or ""
-    if status == "delivered" and not last_error:
-        # An empty error= field is matched as an application error. A delivered
-        # webhook has no failure reason, so the success line omits that token.
-        LOGGER.debug(
-            "feedback webhook feedback_id=%s status=%s attempts=%s",
-            feedback_id,
-            status,
-            attempts,
-        )
+    message = f"feedback webhook feedback_id={feedback_id} status={status} attempts={attempts}"
+    # Scrapers match an empty error= field even when the webhook was delivered.
+    if last_error:
+        message = f"{message} error={last_error}"
+    if status == "delivered":
+        LOGGER.debug(message)
         return
-    LOGGER.warning(
-        "feedback webhook feedback_id=%s status=%s attempts=%s error=%s",
-        feedback_id,
-        status,
-        attempts,
-        last_error,
-    )
+    LOGGER.warning(message)
 
 
 def reply_idempotency_key(notification_id: int, text: str) -> str:

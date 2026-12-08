@@ -205,3 +205,9 @@ Callers and their ledger conventions live in `CONSUMERS` in
 
 One implementer and one reviewer. Do not start an arena, a swarm, or a
 multi-judge fan-out unless Joe asks.
+
+## Enforced rules
+
+| Rule | What stops it |
+| --- | --- |
+| Log lines omit `error=` unless the reason is non-empty. | `FeedbackLogFormatTests` and `FeedbackWebhookLogTests` in `tests/test_feedback.py` |
