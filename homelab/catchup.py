@@ -42,7 +42,7 @@ _URL_RE = re.compile(r"https?://\S+")
 _MARKDOWN_RE = re.compile(r"[*_`#>]+")
 _SENTENCE_RE = re.compile(r"[^.!?]*[.!?]+")
 _AUDIO_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32}")
-AUDIO_TOKEN_BYTES = 24  # 192 bits from secrets (the OS CSPRNG); 32 url-safe characters.
+AUDIO_TOKEN_BYTES = 24
 LISTEN_PATH_PREFIX = "/listen/"
 # Token-shaped strings that must never be spoken or put in a notification:
 # bearer values, provider key prefixes, JWTs, and long opaque hex or base64 runs.

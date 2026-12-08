@@ -22,6 +22,14 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Install mermaid-cli
+        run: npm install -g @mermaid-js/mermaid-cli@12.2.0
+
       - name: Run tests
         run: scripts/verify --job test
 
