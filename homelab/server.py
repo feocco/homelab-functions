@@ -1547,7 +1547,7 @@ def catalog_response(path: str, label: str) -> web.Response:
     try:
         return web.json_response(load_json_file(path))
     except CatalogError as exc:
-        LOGGER.warning("%s unavailable at %s", label, path)
+        LOGGER.warning("%s unavailable at %s: %s", label, path, failure_log_detail(exc))
         return error_response(
             HTTPStatus.SERVICE_UNAVAILABLE,
             "catalog_unavailable",

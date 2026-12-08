@@ -186,3 +186,23 @@ class NonHomeAssistantFailureLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("RuntimeError", rendered)
         self.assertIn("handler blew up", rendered)
         self.assertNotIn("unavailable", rendered)
+
+
+class CatalogFailureLogTests(unittest.TestCase):
+    def test_catalog_failure_logs_type_and_message(self):
+        from homelab.server import catalog_response
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = str(root / "missing-catalog.json")
+            invalid = root / "invalid-catalog.json"
+            invalid.write_text("{not json", encoding="utf-8")
+            for path, reason in ((missing, "file not found"), (str(invalid), "file is not valid JSON")):
+                with self.subTest(reason=reason):
+                    with self.assertLogs("homelab-functions", level="WARNING") as captured:
+                        response = catalog_response(path, "service catalog")
+                    self.assertEqual(response.status, 503)
+                    rendered = " ".join(record.getMessage() for record in captured.records)
+                    self.assertIn("service catalog unavailable at", rendered)
+                    self.assertIn(f"CatalogError: {reason}", rendered)
+                    self.assertNotIn(HOST, rendered)
