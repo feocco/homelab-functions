@@ -197,7 +197,10 @@ class CatalogFailureLogTests(unittest.TestCase):
             missing = str(root / "missing-catalog.json")
             invalid = root / "invalid-catalog.json"
             invalid.write_text("{not json", encoding="utf-8")
-            for path, reason in ((missing, "file not found"), (str(invalid), "file is not valid JSON")):
+            for path, reason in (
+                (missing, "file not found"),
+                (str(invalid), "file is not valid JSON"),
+            ):
                 with self.subTest(reason=reason):
                     with self.assertLogs("homelab-functions", level="WARNING") as captured:
                         response = catalog_response(path, "service catalog")
