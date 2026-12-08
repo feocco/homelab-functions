@@ -1,8 +1,13 @@
-"""Home Assistant failure logs use reason codes, never exception text."""
+"""Home Assistant failure logs use reason codes, never exception text.
+
+A failure that is not a Home Assistant or connection error keeps its type
+and message. Those used to collapse to the code ``unavailable``.
+"""
 
 from __future__ import annotations
 
 import ast
+import asyncio
 import logging
 import unittest
 from pathlib import Path
@@ -10,6 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 from aiohttp.test_utils import AioHTTPTestCase
+from homelab.home_assistant import HomeAssistantConfig, HomeAssistantWebSocketClient
 from homelab.server import (
     Config,
     HomeAssistantClient,
@@ -160,3 +166,23 @@ class HomeAssistantFailureLogTests(AioHTTPTestCase):
                 },
             )
         _assert_reason_code(self, captured.records)
+
+
+class NonHomeAssistantFailureLogTests(unittest.IsolatedAsyncioTestCase):
+    async def test_handler_bug_logs_type_and_message(self):
+        client = HomeAssistantWebSocketClient(
+            HomeAssistantConfig(ha_url=f"https://{HOST}", ha_long_lived_token="ha-token")
+        )
+
+        async def blow_up() -> None:
+            raise RuntimeError("handler blew up")
+
+        task = asyncio.create_task(blow_up())
+        with self.assertRaises(RuntimeError):
+            await task
+        with self.assertLogs("homelab.home_assistant", level="WARNING") as captured:
+            client._log_event_task_failure(task)
+        rendered = " ".join(record.getMessage() for record in captured.records)
+        self.assertIn("RuntimeError", rendered)
+        self.assertIn("handler blew up", rendered)
+        self.assertNotIn("unavailable", rendered)

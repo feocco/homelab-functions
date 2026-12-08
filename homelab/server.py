@@ -80,6 +80,7 @@ from .home_assistant import (
     HomeAssistantConfig,
     HomeAssistantError,
     HomeAssistantWebSocketClient,
+    failure_log_detail,
     failure_reason,
 )
 from .notification_ledger import NotificationLedger
@@ -803,7 +804,7 @@ async def start_catchup_sweeper(app: web.Application) -> None:
                 if removed:
                     LOGGER.info("catch-up sweeper removed=%s", removed)
             except Exception as exc:
-                LOGGER.warning("catch-up sweeper failed code=%s", failure_reason(exc))
+                LOGGER.warning("catch-up sweeper failed %s", failure_log_detail(exc))
             await asyncio.sleep(CATCHUP_SWEEP_INTERVAL_SECONDS)
 
     app[CATCHUP_SWEEPER_TASK_KEY] = asyncio.create_task(sweep_forever(), name="catchup-sweeper")
@@ -1508,9 +1509,9 @@ async def _acknowledge_approval(app: web.Application, notification: dict[str, An
         await app[HA_CLIENT_KEY].send_notification(service_data, notify_service=notify_service)
     except Exception as exc:
         LOGGER.warning(
-            "Failed to replace approved notification tag=%s code=%s",
+            "Failed to replace approved notification tag=%s %s",
             tag,
-            failure_reason(exc),
+            failure_log_detail(exc),
         )
 
 

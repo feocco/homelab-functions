@@ -34,11 +34,12 @@ class HomeAssistantError(RuntimeError):
 
 
 def failure_reason(exc: BaseException) -> str:
-    """Stable code for a Home Assistant failure.
+    """Stable code for a Home Assistant or connection failure.
 
-    Log this code. Do not pass ``exc`` to a logger or set ``exc_info``:
-    connector messages embed the Home Assistant host, and scraped logs
-    treat that text as an incident.
+    ``unavailable`` means the exception is neither. Log ``failure_log_detail``
+    in that case so the type and message stay in the log. Connector messages
+    embed the Home Assistant host, so do not pass ``exc`` to a logger or set
+    ``exc_info``.
     """
 
     if isinstance(exc, (TimeoutError, OSError, ClientConnectionError)):
@@ -48,6 +49,15 @@ def failure_reason(exc: BaseException) -> str:
     if isinstance(exc, HomeAssistantError):
         return "home_assistant_unavailable"
     return "unavailable"
+
+
+def failure_log_detail(exc: BaseException) -> str:
+    """Reason code, or the exception type and message when there is no code."""
+
+    code = failure_reason(exc)
+    if code == "unavailable":
+        return f"{type(exc).__name__}: {exc}"
+    return code
 
 
 @dataclass(frozen=True)
@@ -295,7 +305,7 @@ class HomeAssistantWebSocketClient:
         except asyncio.CancelledError:
             return
         except Exception as exc:
-            LOGGER.warning("Home Assistant event handler failed code=%s", failure_reason(exc))
+            LOGGER.warning("Home Assistant event handler failed %s", failure_log_detail(exc))
 
 
 def websocket_url(ha_url: str) -> str:
