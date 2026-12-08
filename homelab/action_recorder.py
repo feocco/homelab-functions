@@ -7,10 +7,13 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from aiohttp import ClientConnectionError, ClientError
-
 from .feedback import notification_id_from_action
-from .home_assistant import HomeAssistantConfig, HomeAssistantError, HomeAssistantWebSocketClient
+from .home_assistant import (
+    HomeAssistantConfig,
+    HomeAssistantWebSocketClient,
+    failure_log_detail,
+    failure_reason,
+)
 from .notification_ledger import NotificationLedger
 
 LOGGER = logging.getLogger(__name__)
@@ -46,18 +49,6 @@ def record_notification_action_event(
             action_event[field] = value.strip()
 
     return ledger.record_action(action_event)
-
-
-def _failure_reason(exc: BaseException) -> str:
-    """Stable reason code. Connector messages include the Home Assistant host."""
-
-    if isinstance(exc, (TimeoutError, OSError, ClientConnectionError)):
-        return "connect_failed"
-    if isinstance(exc, ClientError):
-        return "client_error"
-    if isinstance(exc, HomeAssistantError):
-        return "home_assistant_unavailable"
-    return "unavailable"
 
 
 async def _default_sleep(delay: float) -> None:
@@ -170,17 +161,18 @@ class NotificationActionRecorder:
         self.connected = False
         # /health publishes last_error and this logger is scraped. Connector
         # errors embed the Home Assistant host, so the stored reason is a code.
-        self.last_error = _failure_reason(exc)
+        self.last_error = failure_reason(exc)
+        detail = failure_log_detail(exc)
         if self._episode_warned:
             LOGGER.debug(
                 "Home Assistant notification action recorder reconnect failed (%s)",
-                self.last_error,
+                detail,
             )
             return
         self._episode_warned = True
         LOGGER.warning(
             "Home Assistant notification action recorder disconnected (%s)",
-            self.last_error,
+            detail,
         )
 
     def _next_delay(self) -> float:
