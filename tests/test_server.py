@@ -1,10 +1,13 @@
 import json
+import sqlite3
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
 
 from aiohttp.test_utils import AioHTTPTestCase
+from homelab.availability_tag import availability_tag
 from homelab.feedback import feedback_button
 from homelab.server import (
     IMMEDIATE_DELIVERY_PRIORITY,
@@ -23,10 +26,12 @@ class FakeHomeAssistantClient:
     def __init__(self):
         self.service_data = None
         self.notify_service = None
+        self.calls = []
 
     async def send_notification(self, service_data, *, notify_service):
         self.service_data = service_data
         self.notify_service = notify_service
+        self.calls.append({"service_data": service_data, "notify_service": notify_service})
         return "context-123"
 
 
@@ -547,3 +552,112 @@ class AppTests(AioHTTPTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(payload["report"]["id"], create_payload["report_id"])
         self.assertEqual(payload["report"]["summary"], "Needs investigation")
+
+    async def test_investigated_availability_alert_drops_the_later_raw_page(self):
+        tag = availability_tag("abc123def456", "2026-12-11T01:21:00.000Z", "firing")
+        self.assertEqual(tag, "avail-abc123def456-20261211T012100Z-firing")
+        first = await self._notify(
+            {
+                "title": "Homelab: plant-monitor down",
+                "message": "plant-monitor is down.\nCause: container plant-monitor exited with code 1.",
+                "tag": tag,
+                "group": "homelab-availability",
+            }
+        )
+        second = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(first["status"], "sent")
+        self.assertEqual(second["status"], "deduped")
+        self.assertEqual(len(self.fake_ha.calls), 1)
+        self.assertIn("Cause:", self.fake_ha.calls[0]["service_data"]["message"])
+
+    async def test_two_raw_availability_pages_for_one_episode_send_once(self):
+        first = await self._notify(_grafana_availability_body())
+        second = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(first["status"], "sent")
+        self.assertEqual(second["status"], "deduped")
+        self.assertEqual(len(self.fake_ha.calls), 1)
+        self.assertEqual(
+            self.fake_ha.calls[0]["service_data"]["data"]["tag"],
+            "avail-abc123def456-20261211T012100Z-firing",
+        )
+
+    async def test_alert_without_the_investigate_label_is_not_deduped(self):
+        body = _grafana_availability_body()
+        for alert in body["alerts"]:
+            alert["labels"].pop("investigate")
+        first = await self._notify(body)
+        second = await self._notify(body)
+
+        self.assertEqual(first["status"], "sent")
+        self.assertEqual(second["status"], "sent")
+        self.assertEqual(len(self.fake_ha.calls), 2)
+
+    async def test_stale_pending_availability_row_does_not_silence_the_fallback(self):
+        tag = "avail-abc123def456-20261211T012100Z-firing"
+        stale = (datetime.now(UTC) - timedelta(minutes=10)).isoformat(timespec="seconds")
+        connection = sqlite3.connect(Path(self.tmpdir.name) / "notifications.sqlite3")
+        connection.execute(
+            """
+            INSERT INTO notifications (
+                created_at, updated_at, status, title, message, tag, group_name,
+                url, ha_context_id, payload_json, service_data_json
+            ) VALUES (?, ?, 'pending', 'old', 'old', ?, NULL, NULL, NULL, '{}', '{}')
+            """,
+            (stale, stale, tag),
+        )
+        connection.commit()
+        connection.close()
+
+        response = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(response["status"], "sent")
+        self.assertEqual(len(self.fake_ha.calls), 1)
+
+    async def test_resolve_is_a_separate_availability_notification(self):
+        firing = await self._notify(_grafana_availability_body())
+        resolved = await self._notify(_grafana_availability_body(status="resolved"))
+
+        self.assertEqual(firing["status"], "sent")
+        self.assertEqual(resolved["status"], "sent")
+        self.assertEqual(len(self.fake_ha.calls), 2)
+        self.assertEqual(
+            self.fake_ha.calls[1]["service_data"]["data"]["tag"],
+            "avail-abc123def456-20261211T012100Z-resolved",
+        )
+
+    async def _notify(self, body):
+        response = await self.client.request(
+            "POST",
+            "/v1/notify/joe",
+            headers={"Authorization": "Bearer secret"},
+            json=body,
+        )
+        self.assertEqual(response.status, 200)
+        return await response.json()
+
+
+def _grafana_availability_body(*, status: str = "firing") -> dict:
+    return {
+        "status": status,
+        "title": (
+            "Homelab: plant-monitor down"
+            if status == "firing"
+            else "Homelab: plant-monitor is back"
+        ),
+        "message": "plant-monitor probe failed\ninvestigation unavailable"
+        if status == "firing"
+        else "plant-monitor is back.",
+        "alerts": [
+            {
+                "fingerprint": "abc123def456",
+                "startsAt": "2026-12-11T01:21:00.000Z",
+                "labels": {
+                    "alertname": "homelab_http_probe_down",
+                    "service": "plant-monitor",
+                    "investigate": "availability",
+                },
+            }
+        ],
+    }

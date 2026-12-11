@@ -54,7 +54,7 @@ parity tests check that this table matches it exactly.
 | Caller | Actions | Group | Tags | Action prefixes |
 | --- | --- | --- | --- | --- |
 | `@Rosie` (Grok Bot) | `notify_joe`, `notify_jess` (only after Joe confirmation), `list_notifications` (short-lived reply checks) | `rosie` | `rosie-date-night-*`, `rosie-reminder-*` | `ROSIE_` |
-| `homelab-sre-agent` | `notify_joe`, `record_notification_action`, `list_notifications` | `homelab-sre` | `sre-incident-<id>` | `SRE_APPROVE`, `SRE_IGNORE` |
+| `homelab-sre-agent` | `notify_joe`, `record_notification_action`, `list_notifications` | `homelab-sre`, `homelab-availability` | `sre-incident-<id>`, `avail-<fingerprint>-<start>-<status>` | `SRE_APPROVE`, `SRE_IGNORE` |
 | Household/runtime workflows: `cat-food-monitor`, `laundry-monitor`, `plant-monitor`, `bedtime`, `mealie-planner` | `notify_joe`, `notify_jess`, `record_workflow_report`, `workflow_report_button("<workflow-slug>")` | — | — | `WORKFLOW_REPORT` |
 | `Second Eye` (Grok Bot) | `post_pr_review` | — | — | — |
 | `smoke-signal` & runtime checkers | `get_service_catalog`, `get_smoke_signal_targets` | — | — | — |

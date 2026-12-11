@@ -111,8 +111,8 @@ if any(item["action"].startswith("ROSIE_CONFIRM::") for item in actions):
         slug="homelab-sre-agent",
         name="homelab-sre-agent",
         uses=_uses("notify_joe", "record_notification_action", "list_notifications"),
-        groups=("homelab-sre",),
-        tags=("sre-incident-<id>",),
+        groups=("homelab-sre", "homelab-availability"),
+        tags=("sre-incident-<id>", "avail-<fingerprint>-<start>-<status>"),
         action_prefixes=("SRE_APPROVE", "SRE_IGNORE"),
         recipe_title="Ask Joe to approve a remediation",
         recipe='''import homelab

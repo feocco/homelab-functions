@@ -128,12 +128,18 @@ class _Chrome:
         if CHROME is None:
             raise RuntimeError("Chrome is not installed")
         self.profile = Path(cwd) / "chrome-profile"
+        self.stderr_path = Path(cwd) / "chrome-stderr.txt"
+        self.stderr = self.stderr_path.open("w", encoding="utf-8")
+        # --no-zygote lets Chrome start on GitHub's Ubuntu 26.04 image, where
+        # the zygote sandbox cannot create a user namespace and exits before
+        # it writes DevToolsActivePort.
         self.proc = subprocess.Popen(
             [
                 CHROME,
                 "--headless",
                 "--disable-gpu",
                 "--no-sandbox",
+                "--no-zygote",
                 "--disable-dev-shm-usage",
                 "--no-first-run",
                 "--no-default-browser-check",
@@ -143,19 +149,29 @@ class _Chrome:
                 "about:blank",
             ],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=self.stderr,
         )
 
     def close(self) -> None:
         self.proc.kill()
         self.proc.wait(timeout=10)
+        self.stderr.close()
+
+    def _chrome_failure(self) -> str:
+        self.stderr.flush()
+        detail = self.stderr_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+        return f"Chrome did not open a DevTools port (exit {self.proc.poll()}).\n{detail}"
 
     async def _page_socket(self, session: aiohttp.ClientSession) -> str:
         port_file = self.profile / "DevToolsActivePort"
         for _ in range(100):
             if port_file.exists() and port_file.read_text().strip():
                 break
+            if self.proc.poll() is not None:
+                break
             await asyncio.sleep(0.1)
+        if not port_file.exists() or not port_file.read_text().strip():
+            raise AssertionError(self._chrome_failure())
         port = port_file.read_text().split()[0]
         for _ in range(50):
             async with session.get(f"http://127.0.0.1:{port}/json/list") as response:
