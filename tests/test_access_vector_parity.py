@@ -2152,8 +2152,8 @@ EXPECTED_CALLERS = (
         "label": "`homelab-sre-agent`",
         "uses": (("notify_joe", ""), ("record_notification_action", ""), ("list_notifications", "")),
         "helpers": (),
-        "groups": ("homelab-sre",),
-        "tags": ("sre-incident-<id>",),
+        "groups": ("homelab-sre", "homelab-availability"),
+        "tags": ("sre-incident-<id>", "avail-<fingerprint>-<start>-<status>"),
         "prefixes": ("SRE_APPROVE", "SRE_IGNORE"),
     },
     {

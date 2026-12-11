@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -216,6 +216,67 @@ class NotificationLedger:
             notification_id = int(cursor.lastrowid)
 
         return self.get_notification(notification_id) or {}
+
+    def begin_or_dedupe(self, notification: dict[str, Any]) -> int | None:
+        """Reserve a send, or skip it when this availability episode already went out.
+
+        Only `avail-` tags are deduped. A sent row blocks forever. A pending
+        row blocks for two minutes so a crash cannot silence the later raw
+        alert, and a failed row never blocks a retry.
+        """
+        tag = notification.get("tag")
+        if not isinstance(tag, str) or not tag.startswith("avail-"):
+            return self.begin_notification(notification)
+        timestamp = utc_now()
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=2)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT status, updated_at FROM notifications WHERE tag = ?",
+                (tag,),
+            ).fetchall()
+            for row in rows:
+                if row["status"] == "sent":
+                    connection.rollback()
+                    return None
+                if row["status"] != "pending":
+                    continue
+                updated = datetime.fromisoformat(str(row["updated_at"]))
+                if updated.tzinfo is None:
+                    updated = updated.replace(tzinfo=timezone.utc)
+                if updated >= cutoff:
+                    connection.rollback()
+                    return None
+            cursor = connection.execute(
+                """
+                INSERT INTO notifications (
+                    created_at, updated_at, status, title, message, tag, group_name,
+                    url, ha_context_id, payload_json, service_data_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    timestamp,
+                    timestamp,
+                    "pending",
+                    notification["title"],
+                    notification["message"],
+                    tag,
+                    notification.get("group"),
+                    notification.get("url"),
+                    None,
+                    stable_json(notification),
+                    stable_json({}),
+                ),
+            )
+            connection.commit()
+            return int(cursor.lastrowid)
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def begin_notification(self, notification: dict[str, Any]) -> int:
         timestamp = utc_now()

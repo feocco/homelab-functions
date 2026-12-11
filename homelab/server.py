@@ -13,6 +13,7 @@ from http import HTTPStatus
 from typing import Any
 from aiohttp import web
 
+from .availability_tag import stamp_availability_tag
 from .access import (
     ACCESS_VECTOR,
     ERROR_RESPONSE_SCHEMA,
@@ -1189,10 +1190,14 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
     notification_id: int | None = None
     try:
         payload = await request.json()
+        if isinstance(payload, dict):
+            stamp_availability_tag(payload)
         notification = validate_notification_payload(payload)
         notification["recipient"] = recipient
         notification["notify_service"] = notify_service
-        notification_id = ledger.begin_notification(notification)
+        notification_id = ledger.begin_or_dedupe(notification)
+        if notification_id is None:
+            return web.json_response({"status": "deduped", "tag": notification.get("tag")})
         notification = apply_notification_actions(notification, notification_id)
         service_data = build_service_data(notification)
         context_id = await request.app[HA_CLIENT_KEY].send_notification(
