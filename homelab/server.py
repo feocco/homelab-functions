@@ -90,6 +90,7 @@ from .home_assistant import (
 from .notification_ledger import NotificationLedger
 from .pebble_archive import PebbleAudioArchive
 from .vision import DEFAULT_VISION_MODEL, VisionCheck, VisionError, VisionLedger, XaiVision, load_registry
+from .snapshot_sources import build_sources
 from .vision_service import VisionService
 from .pebble import (
     DEFAULT_RING_ID,
@@ -171,6 +172,10 @@ class Config:
     camera_retention_days: int = 30
     vision_api_calls_per_hour: int = 30
     vision_model: str = DEFAULT_VISION_MODEL
+    snapshot_sources: str = ""
+    nest_web_snapshot_url: str = ""
+    nest_web_snapshot_token: str = ""
+    snapshot_hold_seconds: float = 75.0
     credit_affected_apps: dict[str, tuple[str, ...]] = dataclass_field(
         default_factory=lambda: merge_affected_apps(None)
     )
@@ -245,6 +250,10 @@ class Config:
             camera_retention_days=int(os.environ.get("CAMERA_RETENTION_DAYS", "30")),
             vision_api_calls_per_hour=int(os.environ.get("VISION_API_CALLS_PER_HOUR", "30")),
             vision_model=os.environ.get("VISION_MODEL", "").strip() or DEFAULT_VISION_MODEL,
+            snapshot_sources=os.environ.get("SNAPSHOT_SOURCES", "").strip(),
+            nest_web_snapshot_url=os.environ.get("NEST_WEB_SNAPSHOT_URL", "").strip(),
+            nest_web_snapshot_token=os.environ.get("NEST_WEB_SNAPSHOT_TOKEN", "").strip(),
+            snapshot_hold_seconds=float(os.environ.get("SNAPSHOT_HOLD_SECONDS", "75")),
         )
 
 
@@ -806,6 +815,14 @@ def create_app(
         vision=XaiVision(config.xai_api_key, 60, model=config.vision_model),
         notify=notify_vision,
         api_calls_per_hour=config.vision_api_calls_per_hour,
+        sources=build_sources(
+            config.snapshot_sources,
+            ha_url=config.ha_url,
+            ha_token=config.ha_long_lived_token,
+            web_url=config.nest_web_snapshot_url,
+            web_token=config.nest_web_snapshot_token,
+            hold_seconds=config.snapshot_hold_seconds,
+        ),
     )
     app.on_startup.append(start_vision_scheduler)
     app.on_cleanup.append(stop_vision_scheduler)
