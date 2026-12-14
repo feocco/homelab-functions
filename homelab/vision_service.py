@@ -17,7 +17,7 @@ from .camera import (
     capture_snapshot,
     crop_and_upscale,
 )
-from .snapshot_sources import SnapshotSource, capture_chain
+from .snapshot_sources import CHAIN_BUDGET_SECONDS, SnapshotSource, capture_chain
 from .vision import (
     UNKNOWN,
     VisionCheck,
@@ -70,6 +70,7 @@ class VisionService:
         max_sessions: int = 2,
         api_calls_per_hour: int = 30,
         sources: Sequence[SnapshotSource] | None = None,
+        chain_seconds: float = CHAIN_BUDGET_SECONDS,
     ) -> None:
         self.ha_url = ha_url
         self.ha_token = ha_token
@@ -85,11 +86,14 @@ class VisionService:
         # Ordered snapshot sources (snapshot_sources.py). None keeps the single
         # quick Home Assistant capture.
         self.sources = list(sources) if sources is not None else None
+        self.chain_seconds = chain_seconds
 
     async def snapshot(self, camera: str) -> Snapshot:
         async with self.sessions:
             if self.sources is not None:
-                snapshot = await capture_chain(self.sources, camera)
+                snapshot = await capture_chain(
+                    self.sources, camera, budget_seconds=self.chain_seconds
+                )
             else:
                 snapshot = await self.capture(self.ha_url, self.ha_token, camera, self.settings)
         self.store.save(snapshot)

@@ -176,6 +176,7 @@ class Config:
     nest_web_snapshot_url: str = ""
     nest_web_snapshot_token: str = ""
     snapshot_hold_seconds: float = 75.0
+    snapshot_chain_seconds: float = 80.0
     credit_affected_apps: dict[str, tuple[str, ...]] = dataclass_field(
         default_factory=lambda: merge_affected_apps(None)
     )
@@ -254,6 +255,7 @@ class Config:
             nest_web_snapshot_url=os.environ.get("NEST_WEB_SNAPSHOT_URL", "").strip(),
             nest_web_snapshot_token=os.environ.get("NEST_WEB_SNAPSHOT_TOKEN", "").strip(),
             snapshot_hold_seconds=float(os.environ.get("SNAPSHOT_HOLD_SECONDS", "75")),
+            snapshot_chain_seconds=float(os.environ.get("SNAPSHOT_CHAIN_SECONDS", "80")),
         )
 
 
@@ -746,6 +748,7 @@ def create_app(
         config.grok_feedback_webhook_key,
         config.xai_api_key,
         config.ha_long_lived_token,
+        config.nest_web_snapshot_token,
         config.second_eye_app_private_key,
         normalize_private_key(config.second_eye_app_private_key),
     )
@@ -823,6 +826,7 @@ def create_app(
             web_token=config.nest_web_snapshot_token,
             hold_seconds=config.snapshot_hold_seconds,
         ),
+        chain_seconds=config.snapshot_chain_seconds,
     )
     app.on_startup.append(start_vision_scheduler)
     app.on_cleanup.append(stop_vision_scheduler)

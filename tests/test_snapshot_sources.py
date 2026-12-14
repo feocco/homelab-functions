@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import sqlite3
+import time
 import unittest
 from datetime import UTC, datetime
 from fractions import Fraction
@@ -10,6 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from homelab.camera import CameraError, Snapshot, SnapshotSettings, _read_frames
 from homelab.snapshot_sources import (
+    CHAIN_BUDGET_SECONDS,
     GoogleHomeWebSource,
     HaWebrtcSource,
     build_sources,
@@ -299,3 +302,76 @@ class LedgerMigrationTests(unittest.IsolatedAsyncioTestCase):
                 (row["source"], row["width"], row["height"], row["fallback"]),
                 ("ha_webrtc_hold", 1920, 1080, "google_home_web:web_signed_out"),
             )
+
+
+class SlowSource:
+    def __init__(self, name: str, seconds: float, result: Snapshot | None = None) -> None:
+        self.name = name
+        self.seconds = seconds
+        self.result = result
+
+    async def capture(self, camera: str) -> Snapshot:
+        await asyncio.sleep(self.seconds)
+        assert self.result is not None
+        return self.result
+
+
+class ChainBudgetTests(unittest.IsolatedAsyncioTestCase):
+    def test_default_budget_is_under_the_client_timeout(self):
+        self.assertLess(CHAIN_BUDGET_SECONDS, 90)
+
+    async def test_a_slow_source_is_cut_off_and_leaves_time_for_the_next(self):
+        quick = _snap("sdm_quick")
+        started = time.monotonic()
+        snapshot = await capture_chain(
+            [SlowSource("ha_webrtc_hold", 5.0), SlowSource("sdm_quick", 0.0, quick)],
+            "camera.sun_room_camera",
+            budget_seconds=0.6,
+            reserve_seconds=0.3,
+        )
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.assertEqual(snapshot.source, "sdm_quick")
+        self.assertEqual(snapshot.fallback, "ha_webrtc_hold:chain_budget")
+
+    async def test_the_whole_chain_stays_inside_the_budget(self):
+        started = time.monotonic()
+        with self.assertRaises(CameraError) as caught:
+            await capture_chain(
+                [SlowSource("web", 5.0), SlowSource("hold", 5.0), SlowSource("quick", 5.0)],
+                "camera.sun_room_camera",
+                budget_seconds=0.6,
+                reserve_seconds=0.1,
+            )
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertEqual(caught.exception.code, "snapshot_timeout")
+        self.assertEqual(caught.exception.status, 504)
+        self.assertIn("quick:chain_budget", str(caught.exception))
+
+
+class RedactionTests(unittest.TestCase):
+    def test_the_nest_web_snapshot_token_is_redacted_from_logs(self):
+        from homelab.server import Config, create_app
+
+        token = "nws-token-that-must-not-appear-in-logs"
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("catalog.json", "targets.json"):
+                (root / name).write_text("{}", encoding="utf-8")
+            config = Config(
+                ha_url="https://example.ui.nabu.casa",
+                ha_long_lived_token="ha-long-lived-token",
+                ha_notify_joe_service="notify.mobile_app_pixel",
+                ha_notify_jess_service="notify.mobile_app_jess",
+                homelab_functions_token="homelab-functions-token-123456",
+                notification_ledger_path=str(root / "notifications.sqlite3"),
+                notification_action_recorder_enabled=False,
+                homelab_catalog_path=str(root / "catalog.json"),
+                homelab_smoke_signal_targets_path=str(root / "targets.json"),
+                vision_ledger_path=str(root / "vision.sqlite3"),
+                camera_snapshot_dir=str(root / "snaps"),
+                nest_web_snapshot_token=token,
+            )
+            create_app(config)
+        with self.assertLogs("homelab-functions", level="WARNING") as logs:
+            logging.getLogger("homelab-functions").warning("web source said Bearer %s", token)
+        self.assertNotIn(token, "\n".join(logs.output))

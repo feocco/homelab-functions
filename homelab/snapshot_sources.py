@@ -139,20 +139,54 @@ def _jpeg_stats(jpeg: bytes) -> tuple[float, float, int, int]:
     return mean, spread, frame.width, frame.height
 
 
-async def capture_chain(sources: Sequence[SnapshotSource], camera: str) -> Snapshot:
-    """First snapshot from sources in order; Snapshot.fallback lists the ones that failed."""
+# The MCP and HTTP clients give up at 90 s. The whole chain stays under that, and
+# every source that still has later sources behind it leaves them a slice.
+CHAIN_BUDGET_SECONDS = 80.0
+LATER_SOURCE_RESERVE_SECONDS = 10.0
+
+
+async def capture_chain(
+    sources: Sequence[SnapshotSource],
+    camera: str,
+    *,
+    budget_seconds: float = CHAIN_BUDGET_SECONDS,
+    reserve_seconds: float = LATER_SOURCE_RESERVE_SECONDS,
+) -> Snapshot:
+    """First snapshot from sources in order; Snapshot.fallback lists the ones that failed.
+
+    The chain as a whole takes at most budget_seconds. A source that runs out of its
+    share is cancelled and recorded as name:chain_budget, so a slow hold cannot starve
+    the quick source behind it.
+    """
 
     if not sources:
         raise CameraError("no_snapshot_source", "No snapshot source is configured", status=503)
+    deadline = time.monotonic() + budget_seconds
     failures: list[str] = []
     last: CameraError | None = None
-    for source in sources:
+    for index, source in enumerate(sources):
+        later = len(sources) - index - 1
+        share = deadline - time.monotonic() - later * reserve_seconds
+        if share <= 0:
+            failures.append(f"{source.name}:chain_budget")
+            last = CameraError("snapshot_timeout", "The snapshot chain ran out of time", status=504)
+            continue
         try:
-            snapshot = await source.capture(camera)
+            async with asyncio.timeout(share) as limit:
+                snapshot = await source.capture(camera)
         except CameraError as exc:
             LOGGER.warning("Snapshot source %s failed for %s: %s", source.name, camera, exc.code)
             failures.append(f"{source.name}:{exc.code}")
             last = exc
+            continue
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            LOGGER.warning(
+                "Snapshot source %s ran out of its %.0f s share for %s", source.name, share, camera
+            )
+            failures.append(f"{source.name}:chain_budget")
+            last = CameraError("snapshot_timeout", "The snapshot chain ran out of time", status=504)
             continue
         return replace(snapshot, fallback=",".join(failures))
     assert last is not None
