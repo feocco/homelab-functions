@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
-from .camera import CameraError, Snapshot, SnapshotSettings, SnapshotStore, capture_snapshot
+from .camera import (
+    CameraError,
+    Snapshot,
+    SnapshotSettings,
+    SnapshotStore,
+    capture_snapshot,
+    crop_and_upscale,
+)
 from .vision import (
     UNKNOWN,
     VisionCheck,
@@ -29,6 +37,22 @@ class Classifier(Protocol):
     async def classify(self, jpeg: bytes, check: VisionCheck) -> dict[str, Any]: ...
 
 
+class RateCap:
+    """Sliding-window cap on API-triggered vision calls, so a caller cannot run up xAI usage."""
+
+    def __init__(self, limit: int, window_seconds: float = 3600) -> None:
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self.calls: list[float] = []
+
+    def take(self, now: float) -> bool:
+        self.calls = [t for t in self.calls if now - t < self.window_seconds]
+        if len(self.calls) >= self.limit:
+            return False
+        self.calls.append(now)
+        return True
+
+
 class VisionService:
     def __init__(
         self,
@@ -43,6 +67,7 @@ class VisionService:
         capture: Capture = capture_snapshot,
         settings: SnapshotSettings | None = None,
         max_sessions: int = 2,
+        api_calls_per_hour: int = 30,
     ) -> None:
         self.ha_url = ha_url
         self.ha_token = ha_token
@@ -54,6 +79,7 @@ class VisionService:
         self.capture = capture
         self.settings = settings or SnapshotSettings()
         self.sessions = asyncio.Semaphore(max_sessions)
+        self.api_cap = RateCap(api_calls_per_hour)
 
     async def snapshot(self, camera: str) -> Snapshot:
         async with self.sessions:
@@ -71,6 +97,12 @@ class VisionService:
         self, name: str, *, image_ref: str | None = None, trigger: str = "api"
     ) -> dict[str, Any]:
         check = self.check(name)
+        if trigger == "api" and not self.api_cap.take(time.monotonic()):
+            raise VisionError(
+                "vision_rate_limited",
+                f"At most {self.api_cap.limit} API vision checks per hour",
+                status=429,
+            )
         base = {
             "check_name": check.name,
             "camera": check.camera,
@@ -84,7 +116,12 @@ class VisionService:
             else:
                 snapshot = await self.snapshot(check.camera)
                 jpeg, image_ref = snapshot.jpeg, snapshot.image_ref
-            answer = await self.vision.classify(jpeg, check)
+            crop_ref = None
+            model_jpeg = jpeg
+            if check.crop is not None:
+                model_jpeg = await asyncio.to_thread(crop_and_upscale, jpeg, check.crop)
+                crop_ref = self.store.save_crop(image_ref, model_jpeg)
+            answer = await self.vision.classify(model_jpeg, check)
         except (CameraError, VisionError) as exc:
             self.ledger.record(
                 {
@@ -112,6 +149,7 @@ class VisionService:
             "camera": base["camera"],
             **answer,
             "image_ref": image_ref,
+            "crop_ref": crop_ref,
             "checked_at": checked_at.isoformat(timespec="seconds"),
             "model": self.vision.model,
             "trigger": trigger,
@@ -127,6 +165,7 @@ class VisionService:
                 "target_visible": int(answer["target_visible"]),
                 "reason": answer["reason"],
                 "image_ref": image_ref,
+                "crop_ref": crop_ref,
                 "notify_reason": notify_reason,
             }
         )

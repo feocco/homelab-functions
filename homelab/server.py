@@ -169,6 +169,7 @@ class Config:
     vision_ledger_path: str = "/app/data/vision.sqlite3"
     camera_snapshot_dir: str = "/app/data/camera"
     camera_retention_days: int = 30
+    vision_api_calls_per_hour: int = 30
     vision_model: str = DEFAULT_VISION_MODEL
     credit_affected_apps: dict[str, tuple[str, ...]] = dataclass_field(
         default_factory=lambda: merge_affected_apps(None)
@@ -242,6 +243,7 @@ class Config:
             vision_ledger_path=os.environ.get("VISION_LEDGER_PATH", "/app/data/vision.sqlite3"),
             camera_snapshot_dir=os.environ.get("CAMERA_SNAPSHOT_DIR", "/app/data/camera"),
             camera_retention_days=int(os.environ.get("CAMERA_RETENTION_DAYS", "30")),
+            vision_api_calls_per_hour=int(os.environ.get("VISION_API_CALLS_PER_HOUR", "30")),
             vision_model=os.environ.get("VISION_MODEL", "").strip() or DEFAULT_VISION_MODEL,
         )
 
@@ -798,6 +800,7 @@ def create_app(
         registry=load_registry(config.vision_checks_path),
         vision=XaiVision(config.xai_api_key, 60, model=config.vision_model),
         notify=notify_vision,
+        api_calls_per_hour=config.vision_api_calls_per_hour,
     )
     app.on_startup.append(start_vision_scheduler)
     app.on_cleanup.append(stop_vision_scheduler)

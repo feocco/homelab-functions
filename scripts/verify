@@ -49,7 +49,10 @@ venv() {
   if [[ ! -f "${VENV}/.verify-ready" ]]; then
     echo "verify: installing .[test,lint] into ${VENV}" >&2
     verify_create_venv "${VENV}" "${python}"
-    "${VENV}/bin/python" -m pip install -q -e ".[test,lint]"
+    # Dependencies come from uv.lock through requirements-dev.txt (hashed); the
+    # project itself is installed without resolving anything new.
+    "${VENV}/bin/python" -m pip install -q --require-hashes --only-binary=:all: -r requirements-dev.txt
+    "${VENV}/bin/python" -m pip install -q --no-deps -e .
     touch "${VENV}/.verify-ready"
   fi
   export RUFF_CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/eng-gates/ruff"

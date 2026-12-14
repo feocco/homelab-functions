@@ -485,6 +485,7 @@ CONTRACTS = (
             INVALID_REQUEST,
             UNAUTHORIZED,
             {"status": "404", "description": "Unknown check or snapshot"},
+            {"status": "429", "description": "Too many API vision checks this hour"},
             {"status": "502", "description": "Camera, Grok vision, or Home Assistant failed"},
             {"status": "503", "description": "Grok vision is not configured"},
             {"status": "504", "description": "No real frame before the timeout"},

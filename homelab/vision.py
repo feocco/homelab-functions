@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
-from .camera import CameraError, validate_camera
+from .camera import CameraError, CropRegion, validate_camera
 
 DEFAULT_VISION_URL = "https://api.x.ai/v1/chat/completions"
 DEFAULT_VISION_MODEL = "grok-4.7"
@@ -66,6 +66,7 @@ class VisionCheck:
     labels: tuple[str, ...]
     notify: NotifyPolicy
     schedule: Schedule
+    crop: CropRegion | None = None
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -86,6 +87,7 @@ class VisionCheck:
                 "times": list(self.schedule.times),
                 "timezone": self.schedule.timezone,
             },
+            "crop": self.crop.describe() if self.crop else None,
         }
 
 
@@ -131,7 +133,27 @@ def _parse_check(raw: Any) -> VisionCheck:
     ZoneInfo(schedule.timezone)
     for slot in schedule.times:
         time.fromisoformat(slot)
-    return VisionCheck(name, camera, prompt.strip(), labels, notify, schedule)
+    crop = None
+    if raw.get("crop") is not None:
+        crop_raw = raw["crop"]
+        if not isinstance(crop_raw, dict):
+            raise ValueError(f"{name}: crop must be an object")
+        try:
+            values = {key: float(crop_raw[key]) for key in ("x", "y", "w", "h")}
+            padding = float(crop_raw.get("padding", 0.0))
+            min_short_side = int(crop_raw.get("min_short_side", 512))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"{name}: crop needs numeric x, y, w, h") from exc
+        if values["w"] <= 0 or values["h"] <= 0 or padding < 0:
+            raise ValueError(f"{name}: crop w and h must be positive and padding non-negative")
+        if not (0 <= values["x"] < 1 and 0 <= values["y"] < 1):
+            raise ValueError(f"{name}: crop x and y must be in [0, 1)")
+        if values["x"] + values["w"] > 1.0001 or values["y"] + values["h"] > 1.0001:
+            raise ValueError(f"{name}: crop must stay inside the frame")
+        if min_short_side < 1 or min_short_side > 2048:
+            raise ValueError(f"{name}: crop min_short_side must be between 1 and 2048")
+        crop = CropRegion(**values, padding=padding, min_short_side=min_short_side)
+    return VisionCheck(name, camera, prompt.strip(), labels, notify, schedule, crop)
 
 
 def load_registry(path: str = "") -> dict[str, VisionCheck]:
@@ -310,7 +332,8 @@ CREATE TABLE IF NOT EXISTS vision_results (
     notified INTEGER NOT NULL DEFAULT 0,
     notify_reason TEXT NOT NULL DEFAULT '',
     notification_id INTEGER,
-    error TEXT NOT NULL DEFAULT ''
+    error TEXT NOT NULL DEFAULT '',
+    crop_ref TEXT
 );
 CREATE INDEX IF NOT EXISTS vision_results_by_check ON vision_results (check_name, checked_at);
 """
@@ -330,6 +353,7 @@ _COLUMNS = (
     "notify_reason",
     "notification_id",
     "error",
+    "crop_ref",
 )
 
 
@@ -345,6 +369,11 @@ class VisionLedger:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.path, timeout=10)) as connection, connection:
                 connection.executescript(_SCHEMA)
+                columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(vision_results)")
+                }
+                if "crop_ref" not in columns:
+                    connection.execute("ALTER TABLE vision_results ADD COLUMN crop_ref TEXT")
             self._ready = True
         return sqlite3.connect(self.path, timeout=10)
 

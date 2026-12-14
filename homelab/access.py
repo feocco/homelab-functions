@@ -718,6 +718,7 @@ ACCESS_VECTOR = AccessVector(
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),
                 AccessError("404", "Unknown check or snapshot"),
+                AccessError("429", "Too many API vision checks this hour"),
                 AccessError("502", "Camera, Grok vision, or Home Assistant failed"),
                 AccessError("503", "Grok vision is not configured"),
                 AccessError("504", "No real frame before the timeout"),

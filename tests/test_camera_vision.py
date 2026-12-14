@@ -2,6 +2,7 @@ import base64
 import json
 import unittest
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -31,6 +32,25 @@ from homelab.vision import (
 from homelab.vision_service import VisionService
 
 TOKEN = "camera-test-token"
+
+
+def _jpeg(width=640, height=360):
+    import io
+
+    import av
+
+    frame = av.VideoFrame(width, height, "yuvj420p")
+    for plane in frame.planes:
+        plane.update(bytes([128]) * plane.buffer_size)
+    codec = av.CodecContext.create("mjpeg", "w")
+    codec.width, codec.height, codec.pix_fmt = width, height, "yuvj420p"
+    codec.time_base = Fraction(1, 90000)
+    frame.pts = 0
+    del io
+    return b"".join(bytes(p) for p in [*codec.encode(frame), *codec.encode(None)])
+
+
+JPEG = _jpeg()
 NEST_ANSWER = (
     "v=0\r\n"
     "m=audio 19305 UDP/TLS/RTP/SAVPF 96\r\n"
@@ -46,7 +66,7 @@ def snapshot(camera="camera.sun_room_camera", when=None):
     return Snapshot(
         camera=camera,
         image_ref=new_image_ref(camera, captured),
-        jpeg=b"\xff\xd8fake-jpeg\xff\xd9",
+        jpeg=JPEG,
         width=640,
         height=360,
         mean_luma=143.4,
@@ -325,7 +345,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 200)
         body = await response.json()
-        self.assertEqual(base64.b64decode(body["jpeg_base64"]), b"\xff\xd8fake-jpeg\xff\xd9")
+        self.assertEqual(base64.b64decode(body["jpeg_base64"]), JPEG)
         image = await self.client.get(f"/v1/cameras/images/{body['image_ref']}", headers=self.auth)
         self.assertEqual((await image.json())["camera"], "camera.sun_room_camera")
         check = await self.client.post(
@@ -359,3 +379,62 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CropAndHardeningTests(unittest.TestCase):
+    def test_crop_region_is_padded_even_and_upscaled(self):
+        import io
+
+        import av
+        from homelab.camera import CropRegion, crop_and_upscale
+
+        check = load_registry()["check_dog_bowl"]
+        self.assertIsNotNone(check.crop)
+        crop = CropRegion(0.469, 0.097, 0.113, 0.147, 0.008, 1024)
+        left, top, right, bottom = crop.pixel_box(640, 360)
+        for value in (left, top, right, bottom):
+            self.assertEqual(value % 2, 0)
+        self.assertLessEqual(left, int(0.469 * 640))
+        self.assertGreaterEqual(right, int(0.58 * 640))
+        out = crop_and_upscale(JPEG, crop)
+        with av.open(io.BytesIO(out), mode="r") as container:
+            frame = next(container.decode(video=0))
+        self.assertGreaterEqual(min(frame.width, frame.height), 1024)
+
+    def test_invalid_stamp_is_400_and_crop_ref_round_trips(self):
+        with TemporaryDirectory() as tmp:
+            store = SnapshotStore(tmp)
+            with self.assertRaises(CameraError) as caught:
+                store.load("sun_room_camera-20261340T021328Z-0a1b2c3d")
+            self.assertEqual(caught.exception.status, 400)
+            snap = snapshot()
+            path = store.save(snap)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            crop_ref = store.save_crop(snap.image_ref, b"crop-bytes")
+            self.assertEqual(crop_ref, snap.image_ref + "-crop")
+            self.assertEqual(store.load(crop_ref)[0], b"crop-bytes")
+            crop_path = path.parent / f"{crop_ref}.jpg"
+            self.assertEqual(crop_path.stat().st_mode & 0o777, 0o600)
+
+    def test_stray_file_does_not_abort_the_sweep(self):
+        with TemporaryDirectory() as tmp:
+            store = SnapshotStore(tmp, retention_days=30)
+            old = snapshot(when=datetime(2026, 10, 1, tzinfo=UTC))
+            older = snapshot(when=datetime(2026, 9, 1, tzinfo=UTC))
+            store.save(old)
+            store.save(older)
+            stray = Path(tmp) / "2026-10-01" / "notes.txt"
+            stray.write_text("keep", encoding="utf-8")
+            self.assertEqual(store.sweep(datetime(2026, 12, 14, tzinfo=UTC)), 1)
+            self.assertTrue(stray.exists())
+
+
+class RateCapTests(unittest.TestCase):
+    def test_api_calls_are_capped_per_hour_and_scheduled_runs_are_not(self):
+        from homelab.vision_service import RateCap
+
+        cap = RateCap(2)
+        self.assertTrue(cap.take(0))
+        self.assertTrue(cap.take(1))
+        self.assertFalse(cap.take(2))
+        self.assertTrue(cap.take(3602))

@@ -11,8 +11,10 @@ private data volume and are only served back through bearer-protected routes.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -27,10 +29,13 @@ from aiohttp import ClientError
 from .home_assistant import HomeAssistantConfig, HomeAssistantError, HomeAssistantWebSocketClient
 
 CAMERA_ENTITY = re.compile(r"^camera\.[a-z0-9_]+$")
-IMAGE_REF = re.compile(r"^(?P<slug>[a-z0-9_]+)-(?P<stamp>\d{8}T\d{6}Z)-[0-9a-f]{8}$")
+IMAGE_REF = re.compile(
+    r"^(?P<slug>[a-z0-9_]+)-(?P<stamp>\d{8}T\d{6}Z)-[0-9a-f]{8}(?P<crop>-crop)?$"
+)
 _STAMP = "%Y%m%dT%H%M%SZ"
 # aioice logs every ICE candidate pair at INFO, with addresses. Keep the service log to warnings.
 logging.getLogger("aioice").setLevel(logging.WARNING)
+LOGGER = logging.getLogger(__name__)
 
 
 class CameraError(RuntimeError):
@@ -285,8 +290,8 @@ async def _capture(
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         if peer is not None:
-            await peer.close()
-        await ha.close()
+            await _close_quietly(peer.close(), "peer connection")
+        await _close_quietly(ha.close(), "Home Assistant socket")
 
     captured_at = datetime.now(UTC)
     return Snapshot(
@@ -301,6 +306,83 @@ async def _capture(
         elapsed_ms=int((time.monotonic() - started) * 1000),
         frames=frames,
     )
+
+
+CLEANUP_TIMEOUT_SECONDS = 5.0
+
+
+async def _close_quietly(closing: Any, what: str) -> None:
+    """Close one session resource, giving up after CLEANUP_TIMEOUT_SECONDS."""
+
+    try:
+        async with asyncio.timeout(CLEANUP_TIMEOUT_SECONDS):
+            await closing
+    except Exception as exc:  # cleanup must never hide the capture's own result
+        LOGGER.warning("Closing the %s failed: %s", what, type(exc).__name__)
+
+
+def crop_and_upscale(jpeg: bytes, crop: CropRegion) -> bytes:
+    """Crop a JPEG to a normalized region and upscale it with Lanczos for vision."""
+
+    import av
+    import av.filter
+
+    with av.open(io.BytesIO(jpeg), mode="r") as container:
+        frame = next(container.decode(video=0))
+    width, height = frame.width, frame.height
+    left, top, right, bottom = crop.pixel_box(width, height)
+    crop_w, crop_h = right - left, bottom - top
+    factor = max(1.0, crop.min_short_side / min(crop_w, crop_h))
+    out_w = round(crop_w * factor / 2) * 2
+    out_h = round(crop_h * factor / 2) * 2
+    graph = av.filter.Graph()
+    source = graph.add_buffer(template=frame)
+    cut = graph.add("crop", f"{crop_w}:{crop_h}:{left}:{top}")
+    scale = graph.add("scale", f"{out_w}:{out_h}:flags=lanczos")
+    sink = graph.add("buffersink")
+    source.link_to(cut)
+    cut.link_to(scale)
+    scale.link_to(sink)
+    graph.configure()
+    graph.push(frame)
+    return encode_jpeg(graph.pull(), 2)
+
+
+class CropRegion:
+    """A normalized crop box (fractions of width and height) with padding."""
+
+    def __init__(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        padding: float = 0.0,
+        min_short_side: int = 512,
+    ) -> None:
+        self.x, self.y, self.w, self.h = x, y, w, h
+        self.padding = padding
+        self.min_short_side = min_short_side
+
+    def pixel_box(self, width: int, height: int) -> tuple[int, int, int, int]:
+        left = max(0, int((self.x - self.padding) * width))
+        top = max(0, int((self.y - self.padding) * height))
+        right = min(width, round((self.x + self.w + self.padding) * width))
+        bottom = min(height, round((self.y + self.h + self.padding) * height))
+        # 4:2:0 JPEG crops on even boundaries.
+        left, top = left - left % 2, top - top % 2
+        right, bottom = min(width, right + right % 2), min(height, bottom + bottom % 2)
+        return left, top, right, bottom
+
+    def describe(self) -> dict[str, float]:
+        return {
+            "x": self.x,
+            "y": self.y,
+            "w": self.w,
+            "h": self.h,
+            "padding": self.padding,
+            "min_short_side": self.min_short_side,
+        }
 
 
 async def _read_frames(
@@ -341,6 +423,15 @@ def encode_jpeg(frame: Any, quality: int) -> bytes:
     return b"".join(bytes(packet) for packet in packets)
 
 
+def _write_private(path: Path, data: bytes) -> None:
+    """Write a snapshot file readable only by the service user (mode 0600)."""
+
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    os.chmod(path, 0o600)
+
+
 class SnapshotStore:
     """JPEGs and their metadata under one private directory, one folder per UTC day."""
 
@@ -352,11 +443,23 @@ class SnapshotStore:
         folder = self.root / snapshot.captured_at.astimezone(UTC).strftime("%Y-%m-%d")
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         image = folder / f"{snapshot.image_ref}.jpg"
-        image.write_bytes(snapshot.jpeg)
-        (folder / f"{snapshot.image_ref}.json").write_text(
-            json.dumps(snapshot.metadata(), sort_keys=True), encoding="utf-8"
+        _write_private(image, snapshot.jpeg)
+        _write_private(
+            folder / f"{snapshot.image_ref}.json",
+            json.dumps(snapshot.metadata(), sort_keys=True).encode("utf-8"),
         )
         return image
+
+    def save_crop(self, image_ref: str, jpeg: bytes) -> str:
+        """Store the crop a vision check sent to the model, beside its full frame."""
+
+        image, _ = self._paths(image_ref)
+        if image_ref.endswith("-crop"):
+            raise CameraError("invalid_image_ref", "image_ref must name a full frame", status=400)
+        crop_ref = f"{image_ref}-crop"
+        image.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _write_private(image.parent / f"{crop_ref}.jpg", jpeg)
+        return crop_ref
 
     def _paths(self, image_ref: str) -> tuple[Path, Path]:
         match = IMAGE_REF.fullmatch(image_ref)
@@ -364,7 +467,12 @@ class SnapshotStore:
             raise CameraError(
                 "invalid_image_ref", "image_ref is not a snapshot reference", status=400
             )
-        day = datetime.strptime(match["stamp"], _STAMP).strftime("%Y-%m-%d")
+        try:
+            day = datetime.strptime(match["stamp"], _STAMP).strftime("%Y-%m-%d")
+        except ValueError as exc:
+            raise CameraError(
+                "invalid_image_ref", "image_ref has an invalid timestamp", status=400
+            ) from exc
         folder = self.root / day
         return folder / f"{image_ref}.jpg", folder / f"{image_ref}.json"
 
@@ -390,8 +498,13 @@ class SnapshotStore:
             if folder.name >= cutoff.strftime("%Y-%m-%d"):
                 continue
             for item in folder.iterdir():
-                if item.suffix in {".jpg", ".json"}:
+                if item.is_file() and item.suffix in {".jpg", ".json"}:
                     item.unlink()
-            folder.rmdir()
+            try:
+                folder.rmdir()
+            except OSError:
+                # A stray file or subdirectory stays; it must not stop the sweep.
+                LOGGER.warning("Snapshot folder %s not empty after sweep", folder.name)
+                continue
             removed += 1
         return removed
