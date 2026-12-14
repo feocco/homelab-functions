@@ -429,6 +429,81 @@ CONTRACTS = (
         "parameters": (),
         "errors": (UNAUTHORIZED,),
     },
+    {
+        "operation_id": "get_camera_snapshot",
+        "method": "POST",
+        "path": "/v1/cameras/snapshot",
+        "summary": "Capture a still image from a Home Assistant camera",
+        "description": (
+            "Open a short WebRTC session to the camera through Home Assistant, wait until the "
+            "frames show a real picture, and store one JPEG on the private data volume. Works "
+            "for WebRTC-only cameras such as Nest, where the Home Assistant snapshot is a dark "
+            "placeholder. Returns image_ref and capture metadata. Set include_image to also "
+            "return the JPEG as base64."
+        ),
+        "domain": "Cameras",
+        "parameters": (
+            {"name": "camera", "location": "body", "required": True, "schema": STRING},
+            {"name": "include_image", "location": "body", "required": False, "schema": BOOLEAN, "default": False},
+        ),
+        "errors": (
+            INVALID_REQUEST,
+            UNAUTHORIZED,
+            {"status": "404", "description": "Camera not found"},
+            {"status": "502", "description": "Home Assistant or the camera stream failed"},
+            {"status": "504", "description": "No real frame before the timeout"},
+        ),
+        "body_component": "CameraSnapshotRequest",
+    },
+    {
+        "operation_id": "get_camera_image",
+        "method": "GET",
+        "path": "/v1/cameras/images/{image_ref}",
+        "summary": "Return a stored camera snapshot",
+        "description": "Return one stored snapshot as base64 JPEG with its capture metadata.",
+        "domain": "Cameras",
+        "parameters": ({"name": "image_ref", "location": "path", "required": True, "schema": STRING},),
+        "errors": (INVALID_REQUEST, UNAUTHORIZED, {"status": "404", "description": "Snapshot not found"}),
+    },
+    {
+        "operation_id": "run_vision_check",
+        "method": "POST",
+        "path": "/v1/vision/checks/run",
+        "summary": "Run a named Grok vision check on a camera",
+        "description": (
+            "Capture a snapshot from the check's camera, or reuse image_ref, and ask Grok "
+            "vision the check's question. Returns state, confidence, target_visible, reason, "
+            "image_ref, and checked_at. Every run is logged. The check's notification policy "
+            "decides whether Joe is notified, and it stays off until the registry enables it."
+        ),
+        "domain": "Cameras",
+        "parameters": (
+            {"name": "name", "location": "body", "required": True, "schema": STRING},
+            {"name": "image_ref", "location": "body", "required": False, "schema": STRING},
+        ),
+        "errors": (
+            INVALID_REQUEST,
+            UNAUTHORIZED,
+            {"status": "404", "description": "Unknown check or snapshot"},
+            {"status": "502", "description": "Camera, Grok vision, or Home Assistant failed"},
+            {"status": "503", "description": "Grok vision is not configured"},
+            {"status": "504", "description": "No real frame before the timeout"},
+        ),
+        "body_component": "VisionCheckRequest",
+    },
+    {
+        "operation_id": "list_vision_checks",
+        "method": "GET",
+        "path": "/v1/vision/checks",
+        "summary": "List vision checks and recent results",
+        "description": (
+            "Return every registered vision check with its notification policy and schedule, "
+            "and the most recent logged results."
+        ),
+        "domain": "Cameras",
+        "parameters": ({"name": "limit", "location": "query", "required": False, "schema": INTEGER, "default": 20},),
+        "errors": (INVALID_REQUEST, UNAUTHORIZED),
+    },
 )
 
 EXPECTED_IDS = (
@@ -450,6 +525,10 @@ EXPECTED_IDS = (
     "send_catchup",
     "report_credit",
     "get_credit_status",
+    "get_camera_snapshot",
+    "get_camera_image",
+    "run_vision_check",
+    "list_vision_checks",
 )
 EXPECTED_ROUTES = (
     ("POST", "/v1/notify/joe"),
@@ -470,6 +549,10 @@ EXPECTED_ROUTES = (
     ("POST", "/v1/catchup/joe"),
     ("POST", "/v1/credits/report"),
     ("GET", "/v1/credits/status"),
+    ("POST", "/v1/cameras/snapshot"),
+    ("GET", "/v1/cameras/images/{image_ref}"),
+    ("POST", "/v1/vision/checks/run"),
+    ("GET", "/v1/vision/checks"),
     ("POST", "/v1/pebble"),
 )
 
@@ -480,6 +563,8 @@ PUBLIC_EXPORTS = [
     "HomelabFunctionsClient",
     "HomelabFunctionsError",
     "NotificationActionRouter",
+    "get_camera_image",
+    "get_camera_snapshot",
     "get_credit_status",
     "get_feedback",
     "get_service_catalog",
@@ -487,6 +572,7 @@ PUBLIC_EXPORTS = [
     "get_workflow_report",
     "list_feedback",
     "list_notifications",
+    "list_vision_checks",
     "list_workflow_reports",
     "notify_jess",
     "notify_joe",
@@ -496,6 +582,7 @@ PUBLIC_EXPORTS = [
     "record_notification_action",
     "record_workflow_report",
     "report_credit",
+    "run_vision_check",
     "send_catchup",
     "submit_feedback",
     "workflow_report_button",
@@ -1273,6 +1360,47 @@ class ClientHelperTests(unittest.TestCase):
                 "GET",
                 "/v1/credits/status",
                 {},
+                None,
+            ),
+            (
+                lambda: homelab.get_camera_snapshot(
+                    "camera.front_door", include_image=True, service_url=base, token=token
+                ),
+                {"marker": "get_camera_snapshot"},
+                "POST",
+                "/v1/cameras/snapshot",
+                {},
+                {"camera": "camera.front_door", "include_image": True},
+            ),
+            (
+                lambda: homelab.get_camera_image(
+                    "front_door-20261214T120000Z-0a1b2c3d", service_url=base, token=token
+                ),
+                {"marker": "get_camera_image"},
+                "GET",
+                "/v1/cameras/images/front_door-20261214T120000Z-0a1b2c3d",
+                {},
+                None,
+            ),
+            (
+                lambda: homelab.run_vision_check(
+                    "check_dog_bowl",
+                    image_ref="front_door-20261214T120000Z-0a1b2c3d",
+                    service_url=base,
+                    token=token,
+                ),
+                {"marker": "run_vision_check"},
+                "POST",
+                "/v1/vision/checks/run",
+                {},
+                {"name": "check_dog_bowl", "image_ref": "front_door-20261214T120000Z-0a1b2c3d"},
+            ),
+            (
+                lambda: homelab.list_vision_checks(limit=5, service_url=base, token=token),
+                {"marker": "list_vision_checks"},
+                "GET",
+                "/v1/vision/checks",
+                {"limit": ["5"]},
                 None,
             ),
         ]

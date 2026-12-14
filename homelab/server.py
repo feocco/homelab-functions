@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hmac
 import json
 import logging
@@ -10,10 +11,12 @@ import re
 from functools import wraps
 from dataclasses import dataclass, field as dataclass_field
 from http import HTTPStatus
+from datetime import UTC, datetime
 from typing import Any
 from aiohttp import web
 
 from .availability_tag import stamp_alert_tag
+from .camera import CameraError, SnapshotStore, validate_camera
 from .access import (
     ACCESS_VECTOR,
     ERROR_RESPONSE_SCHEMA,
@@ -86,6 +89,8 @@ from .home_assistant import (
 )
 from .notification_ledger import NotificationLedger
 from .pebble_archive import PebbleAudioArchive
+from .vision import DEFAULT_VISION_MODEL, VisionCheck, VisionError, VisionLedger, XaiVision, load_registry
+from .vision_service import VisionService
 from .pebble import (
     DEFAULT_RING_ID,
     DEFAULT_STT_MODEL,
@@ -160,6 +165,11 @@ class Config:
     catchup_public_base_url: str = "https://homelab-functions.home.feocco.com"
     catchup_voice_id: str = "eve"
     proxy_secret: str = ""
+    vision_checks_path: str = ""
+    vision_ledger_path: str = "/app/data/vision.sqlite3"
+    camera_snapshot_dir: str = "/app/data/camera"
+    camera_retention_days: int = 30
+    vision_model: str = DEFAULT_VISION_MODEL
     credit_affected_apps: dict[str, tuple[str, ...]] = dataclass_field(
         default_factory=lambda: merge_affected_apps(None)
     )
@@ -228,6 +238,11 @@ class Config:
             catchup_voice_id=os.environ.get("CATCHUP_VOICE_ID", "eve").strip() or "eve",
             proxy_secret=os.environ.get("HOMELAB_FUNCTIONS_PROXY_SECRET", "").strip(),
             credit_affected_apps=_credit_affected_apps(os.environ.get("CREDIT_AFFECTED_APPS")),
+            vision_checks_path=os.environ.get("VISION_CHECKS_PATH", "").strip(),
+            vision_ledger_path=os.environ.get("VISION_LEDGER_PATH", "/app/data/vision.sqlite3"),
+            camera_snapshot_dir=os.environ.get("CAMERA_SNAPSHOT_DIR", "/app/data/camera"),
+            camera_retention_days=int(os.environ.get("CAMERA_RETENTION_DAYS", "30")),
+            vision_model=os.environ.get("VISION_MODEL", "").strip() or DEFAULT_VISION_MODEL,
         )
 
 
@@ -670,6 +685,10 @@ def _register_protected_routes(app: web.Application) -> None:
         "send_catchup": send_catchup,
         "report_credit": report_credit,
         "get_credit_status": get_credit_status,
+        "get_camera_snapshot": get_camera_snapshot,
+        "get_camera_image": get_camera_image,
+        "run_vision_check": run_vision_check,
+        "list_vision_checks": list_vision_checks,
     }
     declared = {operation.operation_id for operation in ACCESS_VECTOR}
     registered = set(handlers)
@@ -700,6 +719,7 @@ def create_app(
     feedback_sleep: Any | None = None,
     github_reviewer: Any | None = None,
     catchup_speech: Any | None = None,
+    vision_service: VisionService | None = None,
 ) -> web.Application:
     pebble_settings = PebbleSettings.from_config(config)
     install_secret_redaction(
@@ -766,6 +786,21 @@ def create_app(
     app.on_startup.append(start_catchup_sweeper)
     app.on_cleanup.append(stop_catchup_sweeper)
     app[CREDIT_LOCKS_KEY] = {}
+
+    async def notify_vision(check: VisionCheck, result: dict[str, Any]) -> int:
+        return await _send_vision_push(app, check, result)
+
+    app[VISION_KEY] = vision_service or VisionService(
+        ha_url=config.ha_url,
+        ha_token=config.ha_long_lived_token,
+        store=SnapshotStore(config.camera_snapshot_dir, config.camera_retention_days),
+        ledger=VisionLedger(config.vision_ledger_path),
+        registry=load_registry(config.vision_checks_path),
+        vision=XaiVision(config.xai_api_key, 60, model=config.vision_model),
+        notify=notify_vision,
+    )
+    app.on_startup.append(start_vision_scheduler)
+    app.on_cleanup.append(stop_vision_scheduler)
     if pebble_forwarder is not None:
         app[PEBBLE_FORWARDER_KEY] = pebble_forwarder
     if pebble_transcriber is not None:
@@ -785,6 +820,41 @@ def _register_idp_gated_routes(app: web.Application) -> None:
         raise RuntimeError("IdP-gated handlers do not match IDP_GATED_ENDPOINTS")
     for endpoint in IDP_GATED_ENDPOINTS:
         app.router.add_route(endpoint.method, endpoint.path, handlers[endpoint.path])
+
+
+VISION_KEY = web.AppKey("vision_service", VisionService)
+VISION_TICK_SECONDS = 60
+VISION_SCHEDULER_TASK_KEY = web.AppKey("vision_scheduler_task", asyncio.Task[None])
+
+
+async def start_vision_scheduler(app: web.Application) -> None:
+    service = app[VISION_KEY]
+
+    async def tick_forever() -> None:
+        last_sweep = ""
+        while True:
+            await asyncio.sleep(VISION_TICK_SECONDS)
+            now = datetime.now(UTC)
+            try:
+                await service.run_due(now)
+                if now.strftime("%Y-%m-%d") != last_sweep:
+                    await asyncio.to_thread(service.store.sweep, now)
+                    last_sweep = now.strftime("%Y-%m-%d")
+            except Exception as exc:
+                LOGGER.warning("Vision scheduler tick failed: %s", type(exc).__name__)
+
+    app[VISION_SCHEDULER_TASK_KEY] = asyncio.create_task(tick_forever())
+
+
+async def stop_vision_scheduler(app: web.Application) -> None:
+    task = app.get(VISION_SCHEDULER_TASK_KEY)
+    if task is None:
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
 
 
 CATCHUP_SWEEP_INTERVAL_SECONDS = 3600
@@ -1815,6 +1885,100 @@ async def _send_credit_push(app: web.Application, push: CreditPush) -> int:
         service_data,
         ha_context_id=context_id,
     )
+    return int(record["id"])
+
+
+async def _json_object(request: web.Request) -> dict[str, Any] | web.Response:
+    try:
+        payload = await request.json()
+    except json.JSONDecodeError:
+        payload = None
+    if not isinstance(payload, dict):
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "Request body must be a JSON object")
+    return payload
+
+
+def _vision_error(exc: CameraError | VisionError) -> web.Response:
+    return error_response(HTTPStatus(exc.status), exc.code, str(exc))
+
+
+async def get_camera_snapshot(request: web.Request) -> web.Response:
+    payload = await _json_object(request)
+    if isinstance(payload, web.Response):
+        return payload
+    include_image = payload.get("include_image", False)
+    if not isinstance(include_image, bool):
+        return error_response(
+            HTTPStatus.BAD_REQUEST, "invalid_request", "include_image must be a boolean", detail="include_image"
+        )
+    try:
+        camera = validate_camera(payload.get("camera"))
+        snapshot = await request.app[VISION_KEY].snapshot(camera)
+    except CameraError as exc:
+        return _vision_error(exc)
+    body = snapshot.metadata()
+    if include_image:
+        body["jpeg_base64"] = base64.b64encode(snapshot.jpeg).decode("ascii")
+    return web.json_response(body)
+
+
+async def get_camera_image(request: web.Request) -> web.Response:
+    image_ref = request.match_info["image_ref"]
+    try:
+        jpeg, metadata = request.app[VISION_KEY].store.load(image_ref)
+    except CameraError as exc:
+        return _vision_error(exc)
+    return web.json_response(
+        {**metadata, "image_ref": image_ref, "jpeg_base64": base64.b64encode(jpeg).decode("ascii")}
+    )
+
+
+async def run_vision_check(request: web.Request) -> web.Response:
+    payload = await _json_object(request)
+    if isinstance(payload, web.Response):
+        return payload
+    name = payload.get("name")
+    image_ref = payload.get("image_ref")
+    if not isinstance(name, str) or not name:
+        return error_response(HTTPStatus.BAD_REQUEST, "invalid_request", "name is required", detail="name")
+    if image_ref is not None and not isinstance(image_ref, str):
+        return error_response(
+            HTTPStatus.BAD_REQUEST, "invalid_request", "image_ref must be a string", detail="image_ref"
+        )
+    try:
+        result = await request.app[VISION_KEY].run_check(name, image_ref=image_ref or None)
+    except (CameraError, VisionError) as exc:
+        return _vision_error(exc)
+    except asyncio.TimeoutError:
+        return error_response(HTTPStatus.GATEWAY_TIMEOUT, "ha_timeout", "Timed out calling Home Assistant")
+    except HomeAssistantError:
+        return error_response(HTTPStatus.BAD_GATEWAY, "ha_error", "Home Assistant rejected the notification request")
+    return web.json_response(result)
+
+
+async def list_vision_checks(request: web.Request) -> web.Response:
+    limit = parse_limit(
+        request.query.get("limit"),
+        default=ACCESS_VECTOR.get("list_vision_checks").parameter("limit").default,
+    )
+    return web.json_response(request.app[VISION_KEY].describe(min(max(limit, 1), 200)))
+
+
+async def _send_vision_push(app: web.Application, check: VisionCheck, result: dict[str, Any]) -> int:
+    config = app[CONFIG_KEY]
+    notification = {
+        "title": check.notify.title,
+        "message": f"{check.notify.message} ({round(result['confidence'] * 100)}% confidence)",
+        "tag": f"vision-{check.name}",
+        "group": "vision-checks",
+    }
+    validated = validate_notification_payload(notification)
+    service_data = build_service_data(validated)
+    context_id = await app[HA_CLIENT_KEY].send_notification(
+        service_data,
+        notify_service=config.ha_notify_joe_service,
+    )
+    record = app[LEDGER_KEY].record_sent(validated, service_data, ha_context_id=context_id)
     return int(record["id"])
 
 

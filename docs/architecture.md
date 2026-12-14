@@ -415,3 +415,9 @@ with no extra code.
 `HTTP_ONLY_OPERATIONS`, the handler, OpenAPI, `GET /docs`, and the parity
 test that proves the client and MCP still omit it. Press-count routing stays
 on this route. It does not add a client method, an MCP tool, or a second path.
+
+## Cameras and vision checks
+
+`get_camera_snapshot` signals a WebRTC session through Home Assistant's `camera/webrtc/offer` WebSocket command on a dedicated `HomeAssistantWebSocketClient` connection, and receives media with aiortc. Home Assistant's `/api/camera_proxy` cannot produce a still from WebRTC-only Nest cameras, so this is the only path that returns a real frame for them. ICE servers come from `camera/webrtc/get_client_config`, with TURN over TCP tried first so the session also works where outbound UDP is blocked. The capture keeps reading until a frame passes a mean-luma and luma-spread threshold, waits a short settle period, encodes the last real frame as JPEG with PyAV, and closes the socket, which ends the camera session. A semaphore caps concurrent sessions at two. Snapshots go to `CAMERA_SNAPSHOT_DIR` (default `/app/data/camera`, one folder per UTC day) with a JSON sidecar, and a daily sweep removes folders older than `CAMERA_RETENTION_DAYS`.
+
+`run_vision_check` sends the JPEG to Grok vision (`VISION_MODEL`, default `grok-4.7`) with a strict JSON schema whose `state` enum is the check's labels. Results are appended to `vision_results` in `VISION_LEDGER_PATH` (default `/app/data/vision.sqlite3`). A check's policy notifies Joe only when it is enabled, the state is one of its alerting states, confidence meets `min_confidence`, the state changed from the last known state (when `on_change_only`), and fewer than `max_per_day` notifications went out in the last 24 hours. The registry loader rejects any recipient other than Joe. A one-minute scheduler runs checks whose schedule is enabled at their local times; a slot more than an hour old is skipped.

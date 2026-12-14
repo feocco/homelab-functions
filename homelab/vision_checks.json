@@ -1,0 +1,36 @@
+{
+  "checks": [
+    {
+      "name": "check_dog_bowl",
+      "camera": "camera.sun_room_camera",
+      "prompt": "Find the dog's food bowl in this frame. Say whether it is empty (no food visible in the bowl), partial (some food, clearly less than a normal serving), or full (a normal serving or more). If no food bowl is clearly visible, answer unknown.",
+      "labels": [
+        "empty",
+        "partial",
+        "full",
+        "unknown"
+      ],
+      "notify": {
+        "enabled": false,
+        "recipient": "joe",
+        "states": [
+          "empty"
+        ],
+        "min_confidence": 0.8,
+        "max_per_day": 1,
+        "on_change_only": true,
+        "title": "Dog bowl looks empty",
+        "message": "The sun room camera shows the dog food bowl empty."
+      },
+      "schedule": {
+        "enabled": false,
+        "times": [
+          "08:00",
+          "13:00",
+          "18:00"
+        ],
+        "timezone": "America/New_York"
+      }
+    }
+  ]
+}

@@ -358,6 +358,26 @@ class HomelabFunctionsClient:
 
         return self.call("get_credit_status")
 
+    def get_camera_snapshot(self, camera: str, *, include_image: bool = False) -> dict[str, Any]:
+        """Capture and store a still image from a Home Assistant camera."""
+
+        return self.call("get_camera_snapshot", {"camera": camera, "include_image": include_image})
+
+    def get_camera_image(self, image_ref: str) -> dict[str, Any]:
+        """Return a stored snapshot as base64 JPEG with its metadata."""
+
+        return self.call("get_camera_image", {"image_ref": image_ref})
+
+    def run_vision_check(self, name: str, *, image_ref: str | None = None) -> dict[str, Any]:
+        """Run a named Grok vision check on a fresh or stored snapshot."""
+
+        return self.call("run_vision_check", {"name": name, "image_ref": image_ref})
+
+    def list_vision_checks(self, *, limit: int = 20) -> dict[str, Any]:
+        """List vision checks with their policies and the most recent results."""
+
+        return self.call("list_vision_checks", {"limit": limit})
+
     def call(self, operation_id: str, arguments: Mapping[str, Any] | None = None) -> Any:
 
         """Call one registry operation by id.
@@ -807,6 +827,63 @@ def report_credit(
         observed_at=observed_at,
         dry_run=dry_run,
     )
+
+
+CAMERA_TIMEOUT_SECONDS = 90
+
+
+def get_camera_snapshot(
+    camera: str,
+    *,
+    include_image: bool = False,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = CAMERA_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Capture and store a still image from a Home Assistant camera."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).get_camera_snapshot(
+        camera, include_image=include_image
+    )
+
+
+def get_camera_image(
+    image_ref: str,
+    *,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Return a stored snapshot as base64 JPEG with its metadata."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).get_camera_image(image_ref)
+
+
+def run_vision_check(
+    name: str,
+    *,
+    image_ref: str | None = None,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = CAMERA_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """Run a named Grok vision check on a fresh or stored snapshot."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).run_vision_check(
+        name, image_ref=image_ref
+    )
+
+
+def list_vision_checks(
+    *,
+    limit: int = 20,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """List vision checks with their policies and the most recent results."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).list_vision_checks(limit=limit)
 
 
 def _parse_error_payload(body: str) -> dict[str, str]:

@@ -6,7 +6,9 @@ description: >-
   get_service_catalog, get_smoke_signal_targets, submit_feedback,
   list_feedback, get_feedback, record_feedback_action, record_workflow_report,
   list_workflow_reports, get_workflow_report, post_pr_review,
-  post_status_update, send_catchup, report_credit, and get_credit_status.
+  post_status_update, send_catchup, report_credit, get_credit_status,
+  get_camera_snapshot, get_camera_image, run_vision_check, and
+  list_vision_checks.
   For Home Assistant state,
   events, and service calls, use homelab.HomeAssistantWebSocketClient.
 ---
@@ -95,6 +97,14 @@ Use `report_credit` when a service sees an error, a success, or a balance from x
 ## Read credit status
 
 Use `get_credit_status` to read the stored state of xAI, X, OpenAI, and Cursor.
+
+## Camera snapshots
+
+Use `get_camera_snapshot` with a Home Assistant camera entity id to get a real still image, including from WebRTC-only Nest cameras where Home Assistant's own snapshot is a dark placeholder. The broker opens a WebRTC session through Home Assistant, waits until frames pass a brightness and contrast threshold, stores one JPEG on its private data volume, and closes the session. Expect about 5 to 15 seconds. The response carries `image_ref`; set `include_image` to also get the JPEG as base64. Use `get_camera_image` to fetch a stored snapshot later. Snapshots are kept for `CAMERA_RETENTION_DAYS` (default 30) and are never written to Home Assistant's public `/local/` folder.
+
+## Vision checks
+
+Use `run_vision_check` with a check name from the registry, such as `check_dog_bowl`, to capture a fresh snapshot (or reuse `image_ref`) and ask Grok vision that check's question. The result has `state` (one of the check's labels, `unknown` when the target is not clearly visible), `confidence`, `target_visible`, `reason`, `image_ref`, and `checked_at`. Every run is logged; `list_vision_checks` returns the registry, each check's notification policy and schedule, and recent results. The registry is the bundled `vision_checks.json` or the file at `VISION_CHECKS_PATH`. A policy may notify only Joe, and both the policy and the schedule stay off until the registry enables them.
 
 ## Pebble ring relay
 
