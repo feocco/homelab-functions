@@ -748,6 +748,34 @@ class AppTests(AioHTTPTestCase):
         self.assertEqual(raw["status"], "deduped")
         self.assertEqual(len(self.fake_ha.calls), 1)
 
+    async def test_record_only_writes_the_ledger_without_pushing_and_blocks_the_fallback(self):
+        body = _grafana_availability_body()
+        recorded = await self._notify(
+            {"title": "Homelab: homebox restarted", "message": "deploy recreate, not paged",
+             "tag": "avail-abc123def456-20261211T012100Z-firing", "record_only": True}
+        )
+        self.assertEqual(recorded["status"], "recorded")
+        self.assertEqual(self.fake_ha.calls, [])
+
+        listed = await self.client.request(
+            "GET", "/v1/notifications?limit=5", headers={"Authorization": "Bearer secret"}
+        )
+        rows = (await listed.json())["notifications"]
+        self.assertEqual(rows[0]["status"], "sent")
+        self.assertEqual(rows[0]["tag"], "avail-abc123def456-20261211T012100Z-firing")
+
+        fallback = await self._notify(body)
+        self.assertEqual(fallback["status"], "deduped")
+        self.assertEqual(self.fake_ha.calls, [])
+
+    async def test_record_only_must_be_a_boolean(self):
+        response = await self.client.request(
+            "POST", "/v1/notify/joe", headers={"Authorization": "Bearer secret"},
+            json={"title": "t", "message": "m", "record_only": "yes"},
+        )
+        self.assertEqual(response.status, 400)
+        self.assertEqual(self.fake_ha.calls, [])
+
     async def _notify(self, body):
         response = await self.client.request(
             "POST",

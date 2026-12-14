@@ -314,6 +314,11 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
         raise ValidationError("approval must be a boolean", field="approval")
     validated["approval"] = approval
 
+    record_only = payload.get("record_only", False)
+    if not isinstance(record_only, bool):
+        raise ValidationError("record_only must be a boolean", field="record_only")
+    validated["record_only"] = record_only
+
     explicit_feedback = "feedback" in payload
     feedback = payload.get("feedback", True)
     if not isinstance(feedback, bool):
@@ -1198,6 +1203,23 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
         notification_id = ledger.begin_or_dedupe(notification)
         if notification_id is None:
             return web.json_response({"status": "deduped", "tag": notification.get("tag")})
+        if notification.get("record_only"):
+            # Ledger-only: the row claims the alert tag so a later raw alert or
+            # fallback is deduped, but nothing is pushed to the phone.
+            notification_record = ledger.finish_notification(
+                notification_id,
+                notification,
+                {},
+                ha_context_id=None,
+            )
+            notification_id = None
+            return web.json_response(
+                {
+                    "status": "recorded",
+                    "notification_id": notification_record["id"],
+                    "tag": notification_record.get("tag"),
+                }
+            )
         notification = apply_notification_actions(notification, notification_id)
         service_data = build_service_data(notification)
         context_id = await request.app[HA_CLIENT_KEY].send_notification(
