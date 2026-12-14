@@ -661,6 +661,83 @@ ACCESS_VECTOR = AccessVector(
             parameters=(),
             errors=_documented_errors(),
         ),
+        AccessOperation(
+            operation_id="get_camera_snapshot",
+            method="POST",
+            path="/v1/cameras/snapshot",
+            summary="Capture a still image from a Home Assistant camera",
+            description=(
+                "Open a short WebRTC session to the camera through Home Assistant, wait until the "
+                "frames show a real picture, and store one JPEG on the private data volume. Works "
+                "for WebRTC-only cameras such as Nest, where the Home Assistant snapshot is a dark "
+                "placeholder. Returns image_ref and capture metadata. Set include_image to also "
+                "return the JPEG as base64."
+            ),
+            domain="Cameras",
+            parameters=(
+                _param("camera", "body", _STRING, required=True),
+                _param("include_image", "body", _BOOLEAN, default=False),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("404", "Camera not found"),
+                AccessError("502", "Home Assistant or the camera stream failed"),
+                AccessError("504", "No real frame before the timeout"),
+            ),
+            body_component="CameraSnapshotRequest",
+        ),
+        AccessOperation(
+            operation_id="get_camera_image",
+            method="GET",
+            path="/v1/cameras/images/{image_ref}",
+            summary="Return a stored camera snapshot",
+            description="Return one stored snapshot as base64 JPEG with its capture metadata.",
+            domain="Cameras",
+            parameters=(_param("image_ref", "path", _STRING, required=True),),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("404", "Snapshot not found"),
+            ),
+        ),
+        AccessOperation(
+            operation_id="run_vision_check",
+            method="POST",
+            path="/v1/vision/checks/run",
+            summary="Run a named Grok vision check on a camera",
+            description=(
+                "Capture a snapshot from the check's camera, or reuse image_ref, and ask Grok "
+                "vision the check's question. Returns state, confidence, target_visible, reason, "
+                "image_ref, and checked_at. Every run is logged. The check's notification policy "
+                "decides whether Joe is notified, and it stays off until the registry enables it."
+            ),
+            domain="Cameras",
+            parameters=(
+                _param("name", "body", _STRING, required=True),
+                _param("image_ref", "body", _STRING),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("404", "Unknown check or snapshot"),
+                AccessError("429", "Too many API vision checks this hour"),
+                AccessError("502", "Camera, Grok vision, or Home Assistant failed"),
+                AccessError("503", "Grok vision is not configured"),
+                AccessError("504", "No real frame before the timeout"),
+            ),
+            body_component="VisionCheckRequest",
+        ),
+        AccessOperation(
+            operation_id="list_vision_checks",
+            method="GET",
+            path="/v1/vision/checks",
+            summary="List vision checks and recent results",
+            description=(
+                "Return every registered vision check with its notification policy and schedule, "
+                "and the most recent logged results."
+            ),
+            domain="Cameras",
+            parameters=(_param("limit", "query", _INTEGER, default=20),),
+            errors=_documented_errors(AccessError("400", "Invalid request")),
+        ),
     )
 )
 

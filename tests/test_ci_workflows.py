@@ -139,7 +139,8 @@ def test_pull_request_workflow_runs_ruff_and_pyright_through_verify():
     assert run_lines(lint_job) == ["run: scripts/verify --job lint"]
     assert "    permissions:" not in lint_job
     verify = (ROOT / "scripts/verify").read_text(encoding="utf-8")
-    assert 'pip install -q -e ".[test,lint]"' in verify
+    assert "pip install -q --require-hashes --only-binary=:all: -r requirements-dev.txt" in verify
+    assert "pip install -q --no-deps -e ." in verify
     for step in ('ruff" check .', 'ruff" format --check .', 'pyright" --pythonpath'):
         assert step in verify
 

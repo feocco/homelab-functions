@@ -61,6 +61,10 @@ DOMAIN_SUMMARIES = {
         "private key and never approves or requests changes."
     ),
     "Credits": "Report provider credit observations and alert Joe when a provider runs out.",
+    "Cameras": (
+        "Capture real still images from Home Assistant cameras, including WebRTC-only Nest "
+        "cameras, and run named Grok vision checks on them."
+    ),
 }
 
 EXAMPLE_VALUES: Mapping[str, Any] = {
@@ -105,6 +109,10 @@ EXAMPLE_VALUES: Mapping[str, Any] = {
     "daily_burn_usd": 1.6,
     "observed_at": "2026-11-20T15:04:00+00:00",
     "dry_run": False,
+    "camera": "camera.front_door",
+    "include_image": False,
+    "image_ref": "front_door-20261214T120000Z-0a1b2c3d",
+    "name": "check_dog_bowl",
 }
 _FALLBACK_BY_TYPE: Mapping[str, Any] = {
     "string": "example",

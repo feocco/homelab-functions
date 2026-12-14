@@ -1,0 +1,44 @@
+{
+  "checks": [
+    {
+      "name": "check_dog_bowl",
+      "camera": "camera.sun_room_camera",
+      "prompt": "Find the metal dog bowl on top of the raised light-wood stand with splayed legs, beside the woven basket, against the windowsill. Compare the inside of the bowl with its metal rim. If the inside is a dark brown or black mass, there is kibble: answer full if the dark kibble fills the bowl up to the rim, partial if dark kibble is visible but the bowl is clearly not filled. If the inside shows light grey or shiny metal with no dark mass, answer empty. The image is soft because it is a small, enlarged crop; softness alone is not a reason to answer unknown.",
+      "labels": [
+        "empty",
+        "partial",
+        "full",
+        "unknown"
+      ],
+      "crop": {
+        "x": 0.469,
+        "y": 0.097,
+        "w": 0.113,
+        "h": 0.147,
+        "padding": 0.008,
+        "min_short_side": 1024
+      },
+      "notify": {
+        "enabled": false,
+        "recipient": "joe",
+        "states": [
+          "empty"
+        ],
+        "min_confidence": 0.8,
+        "max_per_day": 1,
+        "on_change_only": true,
+        "title": "Dog bowl looks empty",
+        "message": "The sun room camera shows the dog food bowl empty."
+      },
+      "schedule": {
+        "enabled": false,
+        "times": [
+          "08:00",
+          "13:00",
+          "18:00"
+        ],
+        "timezone": "America/New_York"
+      }
+    }
+  ]
+}

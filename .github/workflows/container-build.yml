@@ -1,0 +1,54 @@
+name: Container build smoke
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build the image without pushing
+        run: docker build --pull -t homelab-functions:pr .
+
+      - name: Import aiortc and av inside the image
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint python homelab-functions:pr -c "import aiortc, av; print('aiortc', aiortc.__version__, 'av', av.__version__)"
+
+      - name: Start the container and require /health 200
+        run: |
+          set -euo pipefail
+          docker run -d --name hf-smoke -p 127.0.0.1:18091:8091 \
+            -e HA_URL=http://homeassistant.invalid:8123 \
+            -e HA_LONG_LIVED_TOKEN=smoke-ha-token \
+            -e HA_NOTIFY_JOE_SERVICE=notify.smoke_joe \
+            -e HA_NOTIFY_JESS_SERVICE=notify.smoke_jess \
+            -e HOMELAB_FUNCTIONS_TOKEN=smoke-token \
+            -e NOTIFICATION_ACTION_RECORDER_ENABLED=false \
+            homelab-functions:pr
+          for attempt in $(seq 1 30); do
+            status="$(curl -s -o /tmp/health.json -w '%{http_code}' http://127.0.0.1:18091/health || true)"
+            if [ "$status" = "200" ]; then
+              echo "/health 200 after $attempt attempt(s)"
+              cat /tmp/health.json
+              echo
+              docker image inspect homelab-functions:pr --format 'image size bytes: {{.Size}}'
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "/health did not return 200 (last status: $status)"
+          docker logs hf-smoke
+          exit 1
+
+      - name: Container logs on failure
+        if: failure()
+        run: docker logs hf-smoke || true

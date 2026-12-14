@@ -6,6 +6,7 @@ The process speaks MCP on stdout and keeps logs on stderr.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Any
 
@@ -119,7 +120,10 @@ def _call_tool(request_id: Any, params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(arguments, dict):
         return _rpc_error(request_id, -32602, "Invalid params")
 
-    client = HomelabFunctionsClient()
+    # Camera and vision tools hold a WebRTC session open, so allow more than the client default.
+    client = HomelabFunctionsClient(
+        timeout=float(os.environ.get("HOMELAB_FUNCTIONS_TIMEOUT", "90"))
+    )
     try:
         payload = client.call(name, arguments)
     except HomelabFunctionsError as exc:

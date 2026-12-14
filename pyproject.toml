@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "aiohttp>=3.9,<4",
+  "aiortc>=1.17.2,<2",
+  "av<19.1",
+  "av>=19.0.2; python_version >= '3.12'",
   "cryptography>=50,<51",
 ]
 
@@ -31,7 +34,7 @@ homelab-functions-mcp = "homelab.mcp_server:main"
 include = ["homelab*"]
 
 [tool.setuptools.package-data]
-homelab = ["feedback_widget.js"]
+homelab = ["feedback_widget.js", "vision_checks.json"]
 
 [tool.ruff]
 target-version = "py311"
