@@ -615,6 +615,62 @@ class AppTests(AioHTTPTestCase):
         self.assertEqual(response["status"], "sent")
         self.assertEqual(len(self.fake_ha.calls), 1)
 
+    def _insert_availability_row(
+        self, status: str, *, hours_ago: float, tag: str | None = None
+    ) -> None:
+        tag = tag or "avail-abc123def456-20261211T012100Z-firing"
+        when = (datetime.now(UTC) - timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+        connection = sqlite3.connect(Path(self.tmpdir.name) / "notifications.sqlite3")
+        connection.execute(
+            """
+            INSERT INTO notifications (
+                created_at, updated_at, status, title, message, tag, group_name,
+                url, ha_context_id, payload_json, service_data_json
+            ) VALUES (?, ?, ?, 'old', 'old', ?, NULL, NULL, NULL, '{}', '{}')
+            """,
+            (when, when, status, tag),
+        )
+        connection.commit()
+        connection.close()
+
+    async def test_unanswered_availability_alert_pages_again_after_the_repage_window(self):
+        self._insert_availability_row("sent", hours_ago=4.0)
+
+        response = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(response["status"], "sent")
+        self.assertEqual(len(self.fake_ha.calls), 1)
+
+    async def test_unanswered_availability_alert_stays_quiet_inside_the_repage_window(self):
+        self._insert_availability_row("sent", hours_ago=3.5)
+
+        response = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(response["status"], "deduped")
+
+    async def test_the_repage_is_itself_deduped_for_the_next_window(self):
+        self._insert_availability_row("sent", hours_ago=5)
+
+        first = await self._notify(_grafana_availability_body())
+        second = await self._notify(_grafana_availability_body())
+
+        self.assertEqual((first["status"], second["status"]), ("sent", "deduped"))
+
+    async def test_answered_availability_alert_never_pages_again(self):
+        self._insert_availability_row("responded", hours_ago=30)
+
+        response = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(response["status"], "deduped")
+
+    async def test_resolved_notice_is_not_repeated_after_the_repage_window(self):
+        resolved_tag = "avail-abc123def456-20261211T012100Z-resolved"
+        self._insert_availability_row("sent", hours_ago=9, tag=resolved_tag)
+
+        response = await self._notify(_grafana_availability_body(status="resolved"))
+
+        self.assertEqual(response["status"], "deduped")
+
     async def test_resolve_is_a_separate_availability_notification(self):
         firing = await self._notify(_grafana_availability_body())
         resolved = await self._notify(_grafana_availability_body(status="resolved"))
@@ -627,6 +683,71 @@ class AppTests(AioHTTPTestCase):
             "avail-abc123def456-20261211T012100Z-resolved",
         )
 
+    async def test_answered_grafana_alert_is_not_repeated_until_it_fires_again(self):
+        body = _grafana_cpu_body()
+        first = await self._notify(body)
+        repeat_unanswered = await self._notify(body)
+        self.assertEqual((first["status"], repeat_unanswered["status"]), ("sent", "sent"))
+
+        tag = self.fake_ha.calls[-1]["service_data"]["data"]["tag"]
+        self.assertTrue(tag.startswith("alert-"))
+        action = await self.client.request(
+            "POST",
+            "/v1/notifications/actions",
+            headers={"Authorization": "Bearer secret"},
+            json={"action": "NOTIFICATION_FEEDBACK::1", "tag": tag, "reply_text": "looking"},
+        )
+        self.assertEqual(action.status, 200)
+
+        repeat_answered = await self._notify(body)
+        self.assertEqual(repeat_answered["status"], "deduped")
+        self.assertEqual(len(self.fake_ha.calls), 2)
+
+        refired = _grafana_cpu_body()
+        refired["alerts"][0]["startsAt"] = "2026-12-12T09:00:00.000Z"
+        again = await self._notify(refired)
+        self.assertEqual(again["status"], "sent")
+        self.assertNotEqual(self.fake_ha.calls[-1]["service_data"]["data"]["tag"], tag)
+
+    async def test_a_new_alert_joining_an_answered_group_still_pages(self):
+        body = _grafana_cpu_body()
+        await self._notify(body)
+        tag = self.fake_ha.calls[-1]["service_data"]["data"]["tag"]
+        await self.client.request(
+            "POST",
+            "/v1/notifications/actions",
+            headers={"Authorization": "Bearer secret"},
+            json={"action": "NOTIFICATION_FEEDBACK::1", "tag": tag},
+        )
+        joined = _grafana_cpu_body()
+        joined["alerts"].append(
+            {
+                "fingerprint": "zzz999",
+                "startsAt": "2026-12-11T05:00:00.000Z",
+                "labels": {"alertname": "Mac mini load pressure"},
+            }
+        )
+        response = await self._notify(joined)
+        self.assertEqual(response["status"], "sent")
+
+    async def test_answering_an_investigated_alert_does_not_let_the_raw_page_through(self):
+        tag = availability_tag("abc123def456", "2026-12-11T01:21:00.000Z", "firing")
+        await self._notify(
+            {"title": "Homelab: plant-monitor down", "message": "diagnosed", "tag": tag}
+        )
+        answered = await self.client.request(
+            "POST",
+            "/v1/notifications/actions",
+            headers={"Authorization": "Bearer secret"},
+            json={"action": "NOTIFICATION_FEEDBACK::1", "tag": tag, "reply_text": "ok"},
+        )
+        self.assertEqual(answered.status, 200)
+
+        raw = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(raw["status"], "deduped")
+        self.assertEqual(len(self.fake_ha.calls), 1)
+
     async def _notify(self, body):
         response = await self.client.request(
             "POST",
@@ -636,6 +757,22 @@ class AppTests(AioHTTPTestCase):
         )
         self.assertEqual(response.status, 200)
         return await response.json()
+
+
+def _grafana_cpu_body() -> dict:
+    return {
+        "status": "firing",
+        "title": "Homelab: Mac mini CPU pressure",
+        "message": "Mac mini CPU busy is above 90 percent.",
+        "alerts": [
+            {
+                "status": "firing",
+                "fingerprint": "cpu111",
+                "startsAt": "2026-12-11T03:00:00.000Z",
+                "labels": {"alertname": "Mac mini CPU pressure", "severity": "critical"},
+            }
+        ],
+    }
 
 
 def _grafana_availability_body(*, status: str = "firing") -> dict:

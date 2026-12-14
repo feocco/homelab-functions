@@ -62,6 +62,14 @@ parity tests check that this table matches it exactly.
 | `homelab-monitor` | `report_credit`, `get_credit_status` | — | — | — |
 | `credit-watch` | `notify_joe` | `api-credits` | `api-credits-*` | — |
 
+Grafana webhooks get a tag from `homelab/availability_tag.py` when the caller
+sets none. An alert labelled `investigate: availability` gets
+`avail-<fingerprint>-<start>-<status>`, and the ledger sends one notification
+per outage: a responded row drops every later page for that outage, and a sent row drops the later raw page for 3 hours 45 minutes (`REPAGE_AFTER`, just under Grafana's 4 hour repeat). An unanswered alert that is still firing pages again at the next Grafana repeat; the resolved notice never repeats. Any other firing
+alert gets `alert-<hash>-firing`, built from its alerts' fingerprints and
+start times. The ledger drops a repeat once Joe has answered that tag, and a new
+start time after the alert clears pages again.
+
 Groups, tags, and action prefixes are conventions for the shared notification
 ledger. The server does not enforce them. They matter because the ledger is
 shared:

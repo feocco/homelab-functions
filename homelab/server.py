@@ -13,7 +13,7 @@ from http import HTTPStatus
 from typing import Any
 from aiohttp import web
 
-from .availability_tag import stamp_availability_tag
+from .availability_tag import stamp_alert_tag
 from .access import (
     ACCESS_VECTOR,
     ERROR_RESPONSE_SCHEMA,
@@ -1191,7 +1191,7 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
     try:
         payload = await request.json()
         if isinstance(payload, dict):
-            stamp_availability_tag(payload)
+            stamp_alert_tag(payload)
         notification = validate_notification_payload(payload)
         notification["recipient"] = recipient
         notification["notify_service"] = notify_service

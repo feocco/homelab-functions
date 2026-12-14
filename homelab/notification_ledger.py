@@ -8,7 +8,12 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
+from .availability_tag import ANSWERED_PREFIX, EPISODE_PREFIX
 from .credits import CreditSnapshot, empty_snapshot, snapshot_from_mapping, snapshot_parameters
+
+
+REPAGE_AFTER = timedelta(hours=3, minutes=45)
+"""How long an unanswered, still-firing availability alert stays quiet. Just under the Grafana 4 hour repeat_interval, so the repeat lands after the window."""
 
 
 def utc_now() -> str:
@@ -218,17 +223,27 @@ class NotificationLedger:
         return self.get_notification(notification_id) or {}
 
     def begin_or_dedupe(self, notification: dict[str, Any]) -> int | None:
-        """Reserve a send, or skip it when this availability episode already went out.
+        """Reserve a send, or skip it when the alert it belongs to was already handled.
 
-        Only `avail-` tags are deduped. A sent row blocks forever. A pending
-        row blocks for two minutes so a crash cannot silence the later raw
-        alert, and a failed row never blocks a retry.
+        Two tags are deduped. An avail- tag is one outage episode. A responded
+        row blocks forever. A sent -firing row blocks for REPAGE_AFTER (3h45m), so an
+        unanswered alert pages again once that long has passed, and a sent
+        -resolved row blocks forever. A pending row blocks for two minutes so a
+        crash cannot silence the later raw alert, and a failed row never blocks
+        a retry. An alert- tag is any other Grafana alert: only a responded row
+        blocks, so an unanswered alert still repeats but one Joe answered does
+        not. A new start time after the alert clears gives a new tag.
         """
         tag = notification.get("tag")
-        if not isinstance(tag, str) or not tag.startswith("avail-"):
+        episode = isinstance(tag, str) and tag.startswith(EPISODE_PREFIX)
+        answered_only = isinstance(tag, str) and tag.startswith(ANSWERED_PREFIX)
+        if not (episode or answered_only):
             return self.begin_notification(notification)
         timestamp = utc_now()
-        cutoff = datetime.now(timezone.utc) - timedelta(minutes=2)
+        now = datetime.now(timezone.utc)
+        pending_cutoff = now - timedelta(minutes=2)
+        repage_cutoff = now - REPAGE_AFTER
+        repages = isinstance(tag, str) and tag.endswith("-firing")
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -237,15 +252,20 @@ class NotificationLedger:
                 (tag,),
             ).fetchall()
             for row in rows:
-                if row["status"] == "sent":
+                status = row["status"]
+                if status == "responded":
                     connection.rollback()
                     return None
-                if row["status"] != "pending":
+                if not episode or status not in {"sent", "pending"}:
                     continue
                 updated = datetime.fromisoformat(str(row["updated_at"]))
                 if updated.tzinfo is None:
                     updated = updated.replace(tzinfo=timezone.utc)
-                if updated >= cutoff:
+                if status == "pending":
+                    blocks = updated >= pending_cutoff
+                else:
+                    blocks = updated >= repage_cutoff if repages else True
+                if blocks:
                     connection.rollback()
                     return None
             cursor = connection.execute(
