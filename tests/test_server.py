@@ -627,6 +627,71 @@ class AppTests(AioHTTPTestCase):
             "avail-abc123def456-20261211T012100Z-resolved",
         )
 
+    async def test_answered_grafana_alert_is_not_repeated_until_it_fires_again(self):
+        body = _grafana_cpu_body()
+        first = await self._notify(body)
+        repeat_unanswered = await self._notify(body)
+        self.assertEqual((first["status"], repeat_unanswered["status"]), ("sent", "sent"))
+
+        tag = self.fake_ha.calls[-1]["service_data"]["data"]["tag"]
+        self.assertTrue(tag.startswith("alert-"))
+        action = await self.client.request(
+            "POST",
+            "/v1/notifications/actions",
+            headers={"Authorization": "Bearer secret"},
+            json={"action": "NOTIFICATION_FEEDBACK::1", "tag": tag, "reply_text": "looking"},
+        )
+        self.assertEqual(action.status, 200)
+
+        repeat_answered = await self._notify(body)
+        self.assertEqual(repeat_answered["status"], "deduped")
+        self.assertEqual(len(self.fake_ha.calls), 2)
+
+        refired = _grafana_cpu_body()
+        refired["alerts"][0]["startsAt"] = "2026-12-12T09:00:00.000Z"
+        again = await self._notify(refired)
+        self.assertEqual(again["status"], "sent")
+        self.assertNotEqual(self.fake_ha.calls[-1]["service_data"]["data"]["tag"], tag)
+
+    async def test_a_new_alert_joining_an_answered_group_still_pages(self):
+        body = _grafana_cpu_body()
+        await self._notify(body)
+        tag = self.fake_ha.calls[-1]["service_data"]["data"]["tag"]
+        await self.client.request(
+            "POST",
+            "/v1/notifications/actions",
+            headers={"Authorization": "Bearer secret"},
+            json={"action": "NOTIFICATION_FEEDBACK::1", "tag": tag},
+        )
+        joined = _grafana_cpu_body()
+        joined["alerts"].append(
+            {
+                "fingerprint": "zzz999",
+                "startsAt": "2026-12-11T05:00:00.000Z",
+                "labels": {"alertname": "Mac mini load pressure"},
+            }
+        )
+        response = await self._notify(joined)
+        self.assertEqual(response["status"], "sent")
+
+    async def test_answering_an_investigated_alert_does_not_let_the_raw_page_through(self):
+        tag = availability_tag("abc123def456", "2026-12-11T01:21:00.000Z", "firing")
+        await self._notify(
+            {"title": "Homelab: plant-monitor down", "message": "diagnosed", "tag": tag}
+        )
+        answered = await self.client.request(
+            "POST",
+            "/v1/notifications/actions",
+            headers={"Authorization": "Bearer secret"},
+            json={"action": "NOTIFICATION_FEEDBACK::1", "tag": tag, "reply_text": "ok"},
+        )
+        self.assertEqual(answered.status, 200)
+
+        raw = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(raw["status"], "deduped")
+        self.assertEqual(len(self.fake_ha.calls), 1)
+
     async def _notify(self, body):
         response = await self.client.request(
             "POST",
@@ -636,6 +701,22 @@ class AppTests(AioHTTPTestCase):
         )
         self.assertEqual(response.status, 200)
         return await response.json()
+
+
+def _grafana_cpu_body() -> dict:
+    return {
+        "status": "firing",
+        "title": "Homelab: Mac mini CPU pressure",
+        "message": "Mac mini CPU busy is above 90 percent.",
+        "alerts": [
+            {
+                "status": "firing",
+                "fingerprint": "cpu111",
+                "startsAt": "2026-12-11T03:00:00.000Z",
+                "labels": {"alertname": "Mac mini CPU pressure", "severity": "critical"},
+            }
+        ],
+    }
 
 
 def _grafana_availability_body(*, status: str = "firing") -> dict:

@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Iterator
 
+from .availability_tag import ANSWERED_PREFIX, EPISODE_PREFIX
 from .credits import CreditSnapshot, empty_snapshot, snapshot_from_mapping, snapshot_parameters
 
 
@@ -218,14 +219,19 @@ class NotificationLedger:
         return self.get_notification(notification_id) or {}
 
     def begin_or_dedupe(self, notification: dict[str, Any]) -> int | None:
-        """Reserve a send, or skip it when this availability episode already went out.
+        """Reserve a send, or skip it when the alert it belongs to was already handled.
 
-        Only `avail-` tags are deduped. A sent row blocks forever. A pending
-        row blocks for two minutes so a crash cannot silence the later raw
-        alert, and a failed row never blocks a retry.
+        Two tags are deduped. An avail- tag is one outage episode: a sent or
+        responded row blocks forever, a pending row blocks for two minutes so a
+        crash cannot silence the later raw alert, and a failed row never blocks
+        a retry. An alert- tag is any other Grafana alert: only a responded
+        row blocks, so an unanswered alert still repeats but one Joe answered
+        does not. A new start time after the alert clears gives a new tag.
         """
         tag = notification.get("tag")
-        if not isinstance(tag, str) or not tag.startswith("avail-"):
+        episode = isinstance(tag, str) and tag.startswith(EPISODE_PREFIX)
+        answered_only = isinstance(tag, str) and tag.startswith(ANSWERED_PREFIX)
+        if not (episode or answered_only):
             return self.begin_notification(notification)
         timestamp = utc_now()
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=2)
@@ -237,10 +243,10 @@ class NotificationLedger:
                 (tag,),
             ).fetchall()
             for row in rows:
-                if row["status"] == "sent":
+                if row["status"] == "responded" or (episode and row["status"] == "sent"):
                     connection.rollback()
                     return None
-                if row["status"] != "pending":
+                if not episode or row["status"] != "pending":
                     continue
                 updated = datetime.fromisoformat(str(row["updated_at"]))
                 if updated.tzinfo is None:
