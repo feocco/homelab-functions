@@ -615,6 +615,62 @@ class AppTests(AioHTTPTestCase):
         self.assertEqual(response["status"], "sent")
         self.assertEqual(len(self.fake_ha.calls), 1)
 
+    def _insert_availability_row(
+        self, status: str, *, hours_ago: float, tag: str | None = None
+    ) -> None:
+        tag = tag or "avail-abc123def456-20261211T012100Z-firing"
+        when = (datetime.now(UTC) - timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+        connection = sqlite3.connect(Path(self.tmpdir.name) / "notifications.sqlite3")
+        connection.execute(
+            """
+            INSERT INTO notifications (
+                created_at, updated_at, status, title, message, tag, group_name,
+                url, ha_context_id, payload_json, service_data_json
+            ) VALUES (?, ?, ?, 'old', 'old', ?, NULL, NULL, NULL, '{}', '{}')
+            """,
+            (when, when, status, tag),
+        )
+        connection.commit()
+        connection.close()
+
+    async def test_unanswered_availability_alert_pages_again_after_four_hours(self):
+        self._insert_availability_row("sent", hours_ago=4.1)
+
+        response = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(response["status"], "sent")
+        self.assertEqual(len(self.fake_ha.calls), 1)
+
+    async def test_unanswered_availability_alert_stays_quiet_inside_four_hours(self):
+        self._insert_availability_row("sent", hours_ago=3.9)
+
+        response = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(response["status"], "deduped")
+
+    async def test_the_repage_is_itself_deduped_for_the_next_four_hours(self):
+        self._insert_availability_row("sent", hours_ago=5)
+
+        first = await self._notify(_grafana_availability_body())
+        second = await self._notify(_grafana_availability_body())
+
+        self.assertEqual((first["status"], second["status"]), ("sent", "deduped"))
+
+    async def test_answered_availability_alert_never_pages_again(self):
+        self._insert_availability_row("responded", hours_ago=30)
+
+        response = await self._notify(_grafana_availability_body())
+
+        self.assertEqual(response["status"], "deduped")
+
+    async def test_resolved_notice_is_not_repeated_after_four_hours(self):
+        resolved_tag = "avail-abc123def456-20261211T012100Z-resolved"
+        self._insert_availability_row("sent", hours_ago=9, tag=resolved_tag)
+
+        response = await self._notify(_grafana_availability_body(status="resolved"))
+
+        self.assertEqual(response["status"], "deduped")
+
     async def test_resolve_is_a_separate_availability_notification(self):
         firing = await self._notify(_grafana_availability_body())
         resolved = await self._notify(_grafana_availability_body(status="resolved"))
