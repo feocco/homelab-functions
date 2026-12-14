@@ -633,22 +633,22 @@ class AppTests(AioHTTPTestCase):
         connection.commit()
         connection.close()
 
-    async def test_unanswered_availability_alert_pages_again_after_four_hours(self):
-        self._insert_availability_row("sent", hours_ago=4.1)
+    async def test_unanswered_availability_alert_pages_again_after_the_repage_window(self):
+        self._insert_availability_row("sent", hours_ago=4.0)
 
         response = await self._notify(_grafana_availability_body())
 
         self.assertEqual(response["status"], "sent")
         self.assertEqual(len(self.fake_ha.calls), 1)
 
-    async def test_unanswered_availability_alert_stays_quiet_inside_four_hours(self):
-        self._insert_availability_row("sent", hours_ago=3.9)
+    async def test_unanswered_availability_alert_stays_quiet_inside_the_repage_window(self):
+        self._insert_availability_row("sent", hours_ago=3.5)
 
         response = await self._notify(_grafana_availability_body())
 
         self.assertEqual(response["status"], "deduped")
 
-    async def test_the_repage_is_itself_deduped_for_the_next_four_hours(self):
+    async def test_the_repage_is_itself_deduped_for_the_next_window(self):
         self._insert_availability_row("sent", hours_ago=5)
 
         first = await self._notify(_grafana_availability_body())
@@ -663,7 +663,7 @@ class AppTests(AioHTTPTestCase):
 
         self.assertEqual(response["status"], "deduped")
 
-    async def test_resolved_notice_is_not_repeated_after_four_hours(self):
+    async def test_resolved_notice_is_not_repeated_after_the_repage_window(self):
         resolved_tag = "avail-abc123def456-20261211T012100Z-resolved"
         self._insert_availability_row("sent", hours_ago=9, tag=resolved_tag)
 

@@ -12,8 +12,8 @@ from .availability_tag import ANSWERED_PREFIX, EPISODE_PREFIX
 from .credits import CreditSnapshot, empty_snapshot, snapshot_from_mapping, snapshot_parameters
 
 
-REPAGE_AFTER = timedelta(hours=4)
-"""How long an unanswered, still-firing availability alert stays quiet. Matches the Grafana repeat_interval."""
+REPAGE_AFTER = timedelta(hours=3, minutes=45)
+"""How long an unanswered, still-firing availability alert stays quiet. Just under the Grafana 4 hour repeat_interval, so the repeat lands after the window."""
 
 
 def utc_now() -> str:
@@ -226,7 +226,7 @@ class NotificationLedger:
         """Reserve a send, or skip it when the alert it belongs to was already handled.
 
         Two tags are deduped. An avail- tag is one outage episode. A responded
-        row blocks forever. A sent -firing row blocks for REPAGE_AFTER, so an
+        row blocks forever. A sent -firing row blocks for REPAGE_AFTER (3h45m), so an
         unanswered alert pages again once that long has passed, and a sent
         -resolved row blocks forever. A pending row blocks for two minutes so a
         crash cannot silence the later raw alert, and a failed row never blocks
