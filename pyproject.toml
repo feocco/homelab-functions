@@ -26,6 +26,11 @@ lint = [
   "pyright>=1.1.414,<1.2",
 ]
 
+[dependency-groups]
+# PEP 517 build backend, installed by hash in the image before
+# pip install --no-build-isolation, so the build never resolves an unpinned setuptools.
+build = ["setuptools==84.2.1"]
+
 [project.scripts]
 homelab-functions = "homelab.server:main"
 homelab-functions-mcp = "homelab.mcp_server:main"
