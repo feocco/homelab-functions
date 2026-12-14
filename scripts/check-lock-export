@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Fails when uv.lock is stale or a committed requirements file differs from
+# what uv exports from uv.lock. Only the generated "#    uv export ..." header
+# line may differ (it records the flags used to write the file).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}"
+UV="${UV:-uv}"
+"${UV}" lock --check
+
+strip_header() { sed '2{/^#    uv export /d}'; }
+
+check_export() {
+  local file="$1"; shift
+  local tmp
+  tmp="$(mktemp)"
+  "${UV}" export --locked --no-emit-project --hashes --format requirements-txt "$@" 2>/dev/null > "${tmp}"
+  if ! diff -u <(strip_header < "${file}") <(strip_header < "${tmp}"); then
+    echo "check-lock-export: ${file} is not what 'uv export --locked $* --no-emit-project --hashes' produces; regenerate it" >&2
+    rm -f "${tmp}"
+    exit 1
+  fi
+  rm -f "${tmp}"
+  echo "check-lock-export: ${file} matches uv.lock"
+}
+
+check_export requirements.txt --no-dev
+check_export requirements-dev.txt --extra test --extra lint
+check_export requirements-build.txt --only-group build

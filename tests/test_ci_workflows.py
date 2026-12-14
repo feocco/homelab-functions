@@ -136,7 +136,14 @@ def test_pull_request_workflow_runs_ruff_and_pyright_through_verify():
     workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
     lint_job = indented_block(workflow, "  lint:")
     assert "    runs-on: ubuntu-latest" in lint_job
-    assert run_lines(lint_job) == ["run: scripts/verify --job lint"]
+    assert run_lines(lint_job) == [
+        "run: scripts/verify --job lint",
+        "run: scripts/check-lock-export",
+    ]
+    assert any(
+        "uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2" in line
+        for line in lint_job
+    )
     assert "    permissions:" not in lint_job
     verify = (ROOT / "scripts/verify").read_text(encoding="utf-8")
     assert "pip install -q --require-hashes --only-binary=:all: -r requirements-dev.txt" in verify
@@ -202,3 +209,13 @@ def test_container_publishes_the_tested_sha_only_after_main_tests_succeed():
     assert "scripts/select-image-tags" in joined
     assert "tags: ${{ steps.tags.outputs.tags }}" in joined
     assert ":latest" not in workflow
+
+
+def test_lock_export_check_covers_every_committed_requirements_file():
+    script = (ROOT / "scripts/check-lock-export").read_text(encoding="utf-8")
+    assert "lock --check" in script
+    for name in ("requirements.txt", "requirements-dev.txt", "requirements-build.txt"):
+        assert f"check_export {name} " in script
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "-r requirements-build.txt" in dockerfile
+    assert "--no-build-isolation ." in dockerfile
