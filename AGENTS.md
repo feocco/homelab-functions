@@ -213,3 +213,4 @@ multi-judge fan-out unless Joe asks.
 | One Home Assistant WebSocket client. Notify calls use `HomeAssistantWebSocketClient`. | `SingleHomeAssistantClientTests` in `tests/test_home_assistant.py` |
 | Home Assistant and connection failures log a reason code. Any other failure logs its type and message. | `tests/test_ha_failure_logs.py` |
 | Log lines omit `error=` unless the reason is non-empty. | `FeedbackLogFormatTests` and `FeedbackWebhookLogTests` in `tests/test_feedback.py` |
+| Third-party GitHub Actions `uses:` values are pinned to a 40-character commit SHA. `actions/*`, `github/*`, and local `./` uses are exempt. | `test_third_party_workflow_actions_are_pinned_to_commit_shas` in `tests/test_ci_workflows.py` |
