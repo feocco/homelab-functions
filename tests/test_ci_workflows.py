@@ -11,7 +11,7 @@ IMAGE = "ghcr.io/feocco/homelab-functions"
 TIP = "a" * 40
 OLDER = "b" * 40
 FIRST_PARTY_ACTION_OWNERS = frozenset({"actions", "github"})
-COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
+COMMIT_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
 def indented_block(document: str, marker: str) -> list[str]:
@@ -228,6 +228,8 @@ def workflow_uses_values(document: str) -> list[str]:
     values: list[str] = []
     for line in document.splitlines():
         stripped = line.strip()
+        if stripped.startswith("- "):
+            stripped = stripped[2:].lstrip()
         if not stripped.startswith("uses:"):
             continue
         value = stripped.removeprefix("uses:").strip().split("#", 1)[0].strip()
@@ -240,7 +242,7 @@ def workflow_uses_values(document: str) -> list[str]:
 def requires_commit_sha_pin(uses: str) -> bool:
     if uses.startswith("./"):
         return False
-    owner = uses.split("/", 1)[0]
+    owner = uses.split("/", 1)[0].lower()
     return owner not in FIRST_PARTY_ACTION_OWNERS
 
 
@@ -266,6 +268,19 @@ def test_mutable_third_party_action_tag_requires_a_commit_sha() -> None:
     uses = "docker/foo@v4"
     assert requires_commit_sha_pin(uses)
     assert not is_commit_sha_pin(uses)
+
+
+def test_workflow_uses_values_reads_compact_step_form() -> None:
+    document = """
+      - uses: docker/foo@v4
+      - uses: "docker/bar@v4"
+        uses: docker/baz@v4
+    """
+    assert workflow_uses_values(document) == [
+        "docker/foo@v4",
+        "docker/bar@v4",
+        "docker/baz@v4",
+    ]
 
 
 def test_third_party_workflow_actions_are_pinned_to_commit_shas() -> None:
