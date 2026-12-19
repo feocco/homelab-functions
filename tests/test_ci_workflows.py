@@ -1,3 +1,4 @@
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -9,6 +10,8 @@ SELECTOR = ROOT / "scripts" / "select-image-tags"
 IMAGE = "ghcr.io/feocco/homelab-functions"
 TIP = "a" * 40
 OLDER = "b" * 40
+FIRST_PARTY_ACTION_OWNERS = frozenset({"actions", "github"})
+COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def indented_block(document: str, marker: str) -> list[str]:
@@ -219,3 +222,56 @@ def test_lock_export_check_covers_every_committed_requirements_file():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "-r requirements-build.txt" in dockerfile
     assert "--no-build-isolation ." in dockerfile
+
+
+def workflow_uses_values(document: str) -> list[str]:
+    values: list[str] = []
+    for line in document.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("uses:"):
+            continue
+        value = stripped.removeprefix("uses:").strip().split("#", 1)[0].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+            value = value[1:-1]
+        values.append(value)
+    return values
+
+
+def requires_commit_sha_pin(uses: str) -> bool:
+    if uses.startswith("./"):
+        return False
+    owner = uses.split("/", 1)[0]
+    return owner not in FIRST_PARTY_ACTION_OWNERS
+
+
+def is_commit_sha_pin(uses: str) -> bool:
+    if "@" not in uses:
+        return False
+    return bool(COMMIT_SHA.fullmatch(uses.rsplit("@", 1)[1]))
+
+
+@pytest.mark.parametrize(
+    "uses",
+    [
+        "actions/checkout@v6",
+        "github/codeql-action/analyze@v3",
+        "./.github/workflows/tests.yml",
+    ],
+)
+def test_first_party_and_local_workflow_uses_are_exempt_from_sha_pins(uses: str) -> None:
+    assert not requires_commit_sha_pin(uses)
+
+
+def test_mutable_third_party_action_tag_requires_a_commit_sha() -> None:
+    uses = "docker/foo@v4"
+    assert requires_commit_sha_pin(uses)
+    assert not is_commit_sha_pin(uses)
+
+
+def test_third_party_workflow_actions_are_pinned_to_commit_shas() -> None:
+    unpinned: list[str] = []
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for uses in workflow_uses_values(path.read_text(encoding="utf-8")):
+            if requires_commit_sha_pin(uses) and not is_commit_sha_pin(uses):
+                unpinned.append(f"{path.name}: {uses}")
+    assert unpinned == [], "unpinned third-party uses: " + "; ".join(unpinned)
