@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -17,6 +17,7 @@ from .camera import (
     capture_snapshot,
     crop_and_upscale,
 )
+from .snapshot_sources import CHAIN_BUDGET_SECONDS, SnapshotSource, capture_chain
 from .vision import (
     UNKNOWN,
     VisionCheck,
@@ -68,6 +69,8 @@ class VisionService:
         settings: SnapshotSettings | None = None,
         max_sessions: int = 2,
         api_calls_per_hour: int = 30,
+        sources: Sequence[SnapshotSource] | None = None,
+        chain_seconds: float = CHAIN_BUDGET_SECONDS,
     ) -> None:
         self.ha_url = ha_url
         self.ha_token = ha_token
@@ -80,10 +83,19 @@ class VisionService:
         self.settings = settings or SnapshotSettings()
         self.sessions = asyncio.Semaphore(max_sessions)
         self.api_cap = RateCap(api_calls_per_hour)
+        # Ordered snapshot sources (snapshot_sources.py). None keeps the single
+        # quick Home Assistant capture.
+        self.sources = list(sources) if sources is not None else None
+        self.chain_seconds = chain_seconds
 
     async def snapshot(self, camera: str) -> Snapshot:
         async with self.sessions:
-            snapshot = await self.capture(self.ha_url, self.ha_token, camera, self.settings)
+            if self.sources is not None:
+                snapshot = await capture_chain(
+                    self.sources, camera, budget_seconds=self.chain_seconds
+                )
+            else:
+                snapshot = await self.capture(self.ha_url, self.ha_token, camera, self.settings)
         self.store.save(snapshot)
         return snapshot
 
@@ -103,7 +115,7 @@ class VisionService:
                 f"At most {self.api_cap.limit} API vision checks per hour",
                 status=429,
             )
-        base = {
+        base: dict[str, Any] = {
             "check_name": check.name,
             "camera": check.camera,
             "trigger": trigger,
@@ -116,6 +128,11 @@ class VisionService:
             else:
                 snapshot = await self.snapshot(check.camera)
                 jpeg, image_ref = snapshot.jpeg, snapshot.image_ref
+                metadata = snapshot.metadata()
+            base["source"] = metadata.get("source", "")
+            base["width"] = metadata.get("width")
+            base["height"] = metadata.get("height")
+            base["fallback"] = metadata.get("fallback", "")
             crop_ref = None
             model_jpeg = jpeg
             if check.crop is not None:
@@ -150,6 +167,10 @@ class VisionService:
             **answer,
             "image_ref": image_ref,
             "crop_ref": crop_ref,
+            "source": base.get("source", ""),
+            "width": base.get("width"),
+            "height": base.get("height"),
+            "fallback": base.get("fallback", ""),
             "checked_at": checked_at.isoformat(timespec="seconds"),
             "model": self.vision.model,
             "trigger": trigger,

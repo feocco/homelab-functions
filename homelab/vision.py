@@ -333,7 +333,11 @@ CREATE TABLE IF NOT EXISTS vision_results (
     notify_reason TEXT NOT NULL DEFAULT '',
     notification_id INTEGER,
     error TEXT NOT NULL DEFAULT '',
-    crop_ref TEXT
+    crop_ref TEXT,
+    source TEXT NOT NULL DEFAULT '',
+    width INTEGER,
+    height INTEGER,
+    fallback TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS vision_results_by_check ON vision_results (check_name, checked_at);
 """
@@ -354,6 +358,19 @@ _COLUMNS = (
     "notification_id",
     "error",
     "crop_ref",
+    "source",
+    "width",
+    "height",
+    "fallback",
+)
+# Columns added after the table first shipped, in order. Each is additive and
+# nullable or defaulted; _connect adds the missing ones after a backup copy.
+_ADDED_COLUMNS = (
+    ("crop_ref", "TEXT"),
+    ("source", "TEXT NOT NULL DEFAULT ''"),
+    ("width", "INTEGER"),
+    ("height", "INTEGER"),
+    ("fallback", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -372,8 +389,16 @@ class VisionLedger:
                 columns = {
                     row[1] for row in connection.execute("PRAGMA table_info(vision_results)")
                 }
-                if "crop_ref" not in columns:
-                    connection.execute("ALTER TABLE vision_results ADD COLUMN crop_ref TEXT")
+                missing = [(name, kind) for name, kind in _ADDED_COLUMNS if name not in columns]
+                if missing:
+                    # Pre-migration backup beside the ledger, kept until removed by hand.
+                    backup = f"{self.path}.pre-{missing[0][0]}"
+                    if not Path(backup).exists():
+                        with closing(sqlite3.connect(backup)) as copy:
+                            connection.backup(copy)
+                        Path(backup).chmod(0o600)
+                for name, kind in missing:
+                    connection.execute(f"ALTER TABLE vision_results ADD COLUMN {name} {kind}")
             self._ready = True
         return sqlite3.connect(self.path, timeout=10)
 

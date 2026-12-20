@@ -62,6 +62,11 @@ class SnapshotSettings:
     settle_seconds: float = 1.5
     timeout_seconds: float = 45.0
     jpeg_quality: int = 3
+    # Hold mode: wait for a real frame at least min_width wide (the Nest stream
+    # can switch from 640x360 to 1920x1080 after about 45 s). After hold_seconds
+    # the widest real frame seen so far is used instead. 0 turns hold mode off.
+    min_width: int = 0
+    hold_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,8 @@ class Snapshot:
     captured_at: datetime
     elapsed_ms: int
     frames: int
+    source: str = "sdm_quick"
+    fallback: str = ""
 
     def metadata(self) -> dict[str, Any]:
         return {
@@ -89,6 +96,8 @@ class Snapshot:
             "captured_at": self.captured_at.isoformat(timespec="seconds"),
             "elapsed_ms": self.elapsed_ms,
             "frames": self.frames,
+            "source": self.source,
+            "fallback": self.fallback,
         }
 
 
@@ -243,6 +252,7 @@ async def _capture(
         peer = RTCPeerConnection(RTCConfiguration(iceServers=servers))
         loop = asyncio.get_running_loop()
         frame_ready: asyncio.Future[tuple[Any, float, float, int]] = loop.create_future()
+        widest: list[tuple[Any, float, float, int]] = []
         peer.addTransceiver("audio", direction="recvonly")
         peer.addTransceiver("video", direction="recvonly")
         peer.createDataChannel("dataSendChannel")
@@ -250,7 +260,9 @@ async def _capture(
         @peer.on("track")
         def on_track(track: Any) -> None:
             if track.kind == "video":
-                tasks.append(asyncio.ensure_future(_read_frames(track, settings, frame_ready)))
+                tasks.append(
+                    asyncio.ensure_future(_read_frames(track, settings, frame_ready, widest))
+                )
 
         await peer.setLocalDescription(await peer.createOffer())
         await ha.request(
@@ -280,11 +292,24 @@ async def _capture(
 
         signaller = asyncio.ensure_future(signal())
         tasks.append(signaller)
-        done, _ = await asyncio.wait({frame_ready, signaller}, return_when=asyncio.FIRST_COMPLETED)
-        if frame_ready not in done:
+        done, _ = await asyncio.wait(
+            {frame_ready, signaller},
+            timeout=settings.hold_seconds or None,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if frame_ready in done:
+            frame, mean, spread, frames = frame_ready.result()
+        elif signaller in done:
             signaller.result()
             raise CameraError("webrtc_failed", "Signaling ended before a frame arrived")
-        frame, mean, spread, frames = frame_ready.result()
+        elif widest:
+            frame, mean, spread, frames = widest[0]
+        else:
+            raise CameraError(
+                "snapshot_timeout",
+                f"No real frame from {camera} within {settings.hold_seconds:.0f}s",
+                status=504,
+            )
     finally:
         for task in tasks:
             task.cancel()
@@ -389,6 +414,7 @@ async def _read_frames(
     track: Any,
     settings: SnapshotSettings,
     ready: asyncio.Future[tuple[Any, float, float, int]],
+    widest: list[tuple[Any, float, float, int]] | None = None,
 ) -> None:
     first_real: float | None = None
     frames = 0
@@ -399,6 +425,12 @@ async def _read_frames(
         plane = gray.planes[0]
         mean, spread = luma_stats(bytes(plane), gray.width, gray.height, plane.line_size)
         if not is_real_frame(mean, spread, settings):
+            continue
+        if widest is not None and (not widest or frame.width >= widest[0][0].width):
+            widest[:] = [(frame, mean, spread, frames)]
+        if frame.width < settings.min_width:
+            # Still the low-resolution start of the stream: settle only at full width.
+            first_real = None
             continue
         now = time.monotonic()
         first_real = first_real or now
