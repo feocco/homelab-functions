@@ -334,12 +334,20 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
         "message": message,
     }
 
-    for field in ("tag", "group", "url", "source_bot"):
+    for field in ("tag", "group", "url"):
         value = payload.get(field)
         if value is not None:
             if not isinstance(value, str) or not value.strip():
                 raise ValidationError(f"{field} must be a non-empty string", field=field)
             validated[field] = value.strip()
+
+    source_bot = payload.get("source_bot")
+    if source_bot is not None:
+        if not isinstance(source_bot, str):
+            raise ValidationError("source_bot must be a string", field="source_bot")
+        cleaned = source_bot.strip()
+        if cleaned:
+            validated["source_bot"] = cleaned
 
     approval = payload.get("approval", False)
     if not isinstance(approval, bool):

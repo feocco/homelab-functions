@@ -24,7 +24,6 @@ class FeedbackRoute:
     owner: str
     url: str = ""
     key: str = ""
-    previous_key: str = ""
 
 
 class FeedbackRouteRegistry:
@@ -36,11 +35,12 @@ class FeedbackRouteRegistry:
         try:
             parsed = _parse_routes(Path(self.path).read_text(encoding="utf-8"))
         except FileNotFoundError:
-            if self._good:
-                LOGGER.warning("feedback routes reload failed reason=missing")
-                return dict(self._good)
-            return {}
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            LOGGER.warning("feedback routes reload failed reason=missing")
+            return dict(self._good)
+        except OSError:
+            LOGGER.warning("feedback routes reload failed reason=unreadable")
+            return dict(self._good)
+        except (ValueError, TypeError, json.JSONDecodeError):
             LOGGER.warning("feedback routes reload failed reason=invalid")
             return dict(self._good)
         self._good = parsed
@@ -71,16 +71,13 @@ def _parse_routes(raw: str) -> dict[str, FeedbackRoute]:
             raise ValueError("owner is required")
         url = _optional_text(entry.get("url"))
         key = _optional_text(entry.get("key"))
-        prior = _optional_text(entry.get("previous_key"))
         if url:
             parsed = urlsplit(url)
             if parsed.scheme != "https" or not parsed.netloc:
                 raise ValueError("url must be https")
             if not key:
                 raise ValueError("key is required when url is set")
-        routes[route_id.strip()] = FeedbackRoute(
-            owner=owner.strip(), url=url, key=key, previous_key=prior
-        )
+        routes[route_id.strip()] = FeedbackRoute(owner=owner.strip(), url=url, key=key)
     return routes
 
 

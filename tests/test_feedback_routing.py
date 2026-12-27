@@ -16,7 +16,6 @@ ENGINEER_URL = "https://hooks.example.test/engineer"
 ENGINEER_KEY = "engineer-key-value"
 BOT_URL = "https://hooks.example.test/rosie"
 BOT_KEY = "rosie-key-value"
-PREVIOUS_KEY = "rosie-previous-key-value"
 
 
 class FakeHomeAssistant:
@@ -38,12 +37,7 @@ class FeedbackRoutingTests(AioHTTPTestCase):
         write_routes(
             self.routes_path,
             {
-                "rosie": {
-                    "owner": "Rosie",
-                    "url": BOT_URL,
-                    "key": BOT_KEY,
-                    "previous_key": PREVIOUS_KEY,
-                },
+                "rosie": {"owner": "Rosie", "url": BOT_URL, "key": BOT_KEY},
                 "grafana": {"owner": "grafana"},
             },
         )
@@ -162,8 +156,94 @@ class FeedbackRoutingTests(AioHTTPTestCase):
         self.assertEqual((await recorded.json())["delivery"]["target"], "rosie")
         rendered = "\n".join(captured.output)
         self.assertIn("reason=invalid", rendered)
-        for secret in (BOT_KEY, PREVIOUS_KEY, ENGINEER_KEY):
+        for secret in (BOT_KEY, ENGINEER_KEY):
             self.assertNotIn(secret, rendered)
+
+    async def _reply_falls_back_to_engineer(self, source_bot: str = "rosie"):
+        sent = await (await self.notify(source_bot=source_bot)).json()
+        delivery = (await (await self.reply(sent["notification_id"])).json())["delivery"]
+        self.assertEqual(self.posts, [{"url": ENGINEER_URL, "key": ENGINEER_KEY}])
+        self.assertEqual(delivery["target"], "engineer")
+        return delivery
+
+    async def test_missing_registry_falls_back_and_warns(self):
+        if self.enforce:
+            self.skipTest("enforcement is on")
+        self.routes_path.unlink()
+        with self.assertLogs("homelab-functions", level="WARNING") as captured:
+            delivery = await self._reply_falls_back_to_engineer()
+        self.assertEqual(delivery["fallback_reason"], "no_webhook")
+        self.assertIn("reason=missing", "\n".join(captured.output))
+
+    async def test_unreadable_registry_falls_back(self):
+        if self.enforce:
+            self.skipTest("enforcement is on")
+        self.routes_path.chmod(0)
+        try:
+            delivery = await self._reply_falls_back_to_engineer()
+        finally:
+            self.routes_path.chmod(0o600)
+        self.assertEqual(delivery["fallback_reason"], "no_webhook")
+
+    async def test_malformed_registry_on_first_load_falls_back(self):
+        if self.enforce:
+            self.skipTest("enforcement is on")
+        self.routes_path.write_text("{not-json", encoding="utf-8")
+        delivery = await self._reply_falls_back_to_engineer()
+        self.assertEqual(delivery["fallback_reason"], "no_webhook")
+
+    async def test_directory_registry_falls_back(self):
+        if self.enforce:
+            self.skipTest("enforcement is on")
+        self.routes_path.unlink()
+        self.routes_path.mkdir()
+        delivery = await self._reply_falls_back_to_engineer()
+        self.assertEqual(delivery["fallback_reason"], "no_webhook")
+
+    async def test_unknown_bot_reply_falls_back(self):
+        if self.enforce:
+            self.skipTest("enforcement is on")
+        delivery = await self._reply_falls_back_to_engineer("not-registered")
+        self.assertEqual(delivery["fallback_reason"], "no_webhook")
+
+    async def test_empty_source_bot_is_accepted_when_not_enforced(self):
+        response = await self.notify(source_bot="")
+        if self.enforce:
+            self.assertEqual(response.status, 400)
+            self.assertEqual((await response.json())["error"]["detail"], "source_bot")
+            return
+        body = await response.json()
+        self.assertEqual(response.status, 200)
+        self.assertIsNone(await self.source_bot_for(body["notification_id"]))
+
+    async def test_phone_reply_reaches_the_registered_sender(self):
+        from homelab.action_recorder import NotificationActionRecorder
+        from homelab.home_assistant import HomeAssistantConfig
+        from homelab.server import LEDGER_KEY, _capture_recorded_reply
+
+        sent = await (await self.notify(source_bot="rosie", tag="phone-1")).json()
+
+        async def on_recorded(event, result):
+            await _capture_recorded_reply(self.app, event, result)
+
+        recorder = NotificationActionRecorder(
+            self.app[LEDGER_KEY],
+            HomeAssistantConfig(
+                ha_url="https://ha.example.test", ha_long_lived_token="ha-token-value-long"
+            ),
+            on_recorded=on_recorded,
+        )
+        await recorder.handle_event(
+            {
+                "event_type": "mobile_app_notification_action",
+                "data": {
+                    "action": feedback_button(sent["notification_id"])["action"],
+                    "reply_text": "from the phone",
+                    "tag": "phone-1",
+                },
+            }
+        )
+        self.assertEqual(self.posts, [{"url": BOT_URL, "key": BOT_KEY}])
 
 
 class EnforcedSourceBotTests(FeedbackRoutingTests):
