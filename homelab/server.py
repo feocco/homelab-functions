@@ -69,6 +69,12 @@ from .feedback import (
     widget_javascript,
 )
 from .feedback_ledger import FeedbackLedger
+from .feedback_routes import (
+    DEFAULT_FEEDBACK_ROUTES_PATH,
+    FEEDBACK_ROUTES_PATH_ENV,
+    FEEDBACK_SOURCE_BOT_REQUIRED_ENV,
+    FeedbackRouteRegistry,
+)
 from .github_pr_review import (
     ALLOWLIST_ENV,
     APP_ID_ENV,
@@ -174,6 +180,8 @@ class Config:
     credit_affected_apps: dict[str, tuple[str, ...]] = dataclass_field(
         default_factory=lambda: merge_affected_apps(None)
     )
+    feedback_routes_path: str = DEFAULT_FEEDBACK_ROUTES_PATH
+    feedback_source_bot_required: bool = False
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -245,6 +253,13 @@ class Config:
             camera_retention_days=int(os.environ.get("CAMERA_RETENTION_DAYS", "30")),
             vision_api_calls_per_hour=int(os.environ.get("VISION_API_CALLS_PER_HOUR", "30")),
             vision_model=os.environ.get("VISION_MODEL", "").strip() or DEFAULT_VISION_MODEL,
+            feedback_routes_path=os.environ.get(
+                FEEDBACK_ROUTES_PATH_ENV, DEFAULT_FEEDBACK_ROUTES_PATH
+            ).strip()
+            or DEFAULT_FEEDBACK_ROUTES_PATH,
+            feedback_source_bot_required=env_bool(
+                FEEDBACK_SOURCE_BOT_REQUIRED_ENV, default=False
+            ),
         )
 
 
@@ -319,7 +334,7 @@ def validate_notification_payload(payload: Any) -> dict[str, Any]:
         "message": message,
     }
 
-    for field in ("tag", "group", "url"):
+    for field in ("tag", "group", "url", "source_bot"):
         value = payload.get(field)
         if value is not None:
             if not isinstance(value, str) or not value.strip():
@@ -602,6 +617,7 @@ CONFIG_KEY = web.AppKey("config", Config)
 HA_CLIENT_KEY = web.AppKey("ha_client", HomeAssistantClient)
 LEDGER_KEY = web.AppKey("notification_ledger", NotificationLedger)
 FEEDBACK_LEDGER_KEY = web.AppKey("feedback_ledger", FeedbackLedger)
+FEEDBACK_ROUTES_KEY = web.AppKey("feedback_routes", FeedbackRouteRegistry)
 FEEDBACK_POSTER_KEY = web.AppKey("feedback_poster", object)
 FEEDBACK_SLEEP_KEY = web.AppKey("feedback_sleep", object)
 ACTION_RECORDER_KEY = web.AppKey("notification_action_recorder", NotificationActionRecorder)
@@ -746,6 +762,7 @@ def create_app(
     app[HA_CLIENT_KEY] = ha_client or HomeAssistantClient(config)
     app[LEDGER_KEY] = ledger or NotificationLedger(config.notification_ledger_path)
     app[FEEDBACK_LEDGER_KEY] = FeedbackLedger(config.notification_ledger_path)
+    app[FEEDBACK_ROUTES_KEY] = FeedbackRouteRegistry(config.feedback_routes_path)
     app[FEEDBACK_POSTER_KEY] = feedback_poster or post_feedback_webhook
     app[FEEDBACK_SLEEP_KEY] = feedback_sleep or asyncio.sleep
 
@@ -1270,7 +1287,16 @@ async def notify_recipient(request: web.Request, notify_service: str, *, recipie
         payload = await request.json()
         if isinstance(payload, dict):
             stamp_alert_tag(payload)
+            query_bot = request.query.get("source_bot")
+            if query_bot and not payload.get("source_bot"):
+                payload["source_bot"] = query_bot
         notification = validate_notification_payload(payload)
+        source_bot = notification.get("source_bot")
+        routes = request.app[FEEDBACK_ROUTES_KEY].load()
+        if request.app[CONFIG_KEY].feedback_source_bot_required and (
+            not source_bot or source_bot not in routes
+        ):
+            raise ValidationError("source_bot is required", field="source_bot")
         notification["recipient"] = recipient
         notification["notify_service"] = notify_service
         notification_id = ledger.begin_or_dedupe(notification)
@@ -1543,15 +1569,50 @@ async def _deliver_record(app: web.Application, record: dict[str, Any]) -> dict[
     if delivery.get("status") == "delivered":
         return record
     config = app[CONFIG_KEY]
+    timeout = attempt_timeout(config.request_timeout_seconds)
+    poster = app[FEEDBACK_POSTER_KEY]
+    sleep = app[FEEDBACK_SLEEP_KEY]
+    url, key, target, fallback_reason = _feedback_destination(app, record)
     updated = await deliver_feedback(
-        url=config.grok_feedback_webhook_url,
-        key=config.grok_feedback_webhook_key,
-        record=record,
-        poster=app[FEEDBACK_POSTER_KEY],
-        sleep=app[FEEDBACK_SLEEP_KEY],
-        timeout=attempt_timeout(config.request_timeout_seconds),
+        url=url, key=key, record=record, poster=poster, sleep=sleep, timeout=timeout
     )
+    if fallback_reason == "" and updated.get("status") != "delivered" and target != "engineer":
+        fallback_reason = "delivery_failed"
+        target = "engineer"
+        updated = await deliver_feedback(
+            url=config.grok_feedback_webhook_url,
+            key=config.grok_feedback_webhook_key,
+            record=record,
+            poster=poster,
+            sleep=sleep,
+            timeout=timeout,
+        )
+    updated["target"] = target
+    updated["fallback_reason"] = fallback_reason
     return app[FEEDBACK_LEDGER_KEY].set_delivery(record["id"], updated) or record
+
+
+def _feedback_destination(
+    app: web.Application, record: dict[str, Any]
+) -> tuple[str, str, str, str]:
+    config = app[CONFIG_KEY]
+    engineer = (config.grok_feedback_webhook_url, config.grok_feedback_webhook_key, "engineer")
+    kind = record.get("kind")
+    if kind in {"ui", "voice"}:
+        return (*engineer, kind)
+    notification_id = record.get("notification_id")
+    notification = (
+        app[LEDGER_KEY].get_notification(notification_id)
+        if isinstance(notification_id, int)
+        else None
+    )
+    source_bot = (notification or {}).get("source_bot")
+    if not source_bot:
+        return (*engineer, "null_source_bot")
+    route = app[FEEDBACK_ROUTES_KEY].load().get(source_bot)
+    if route is None or not route.url or not route.key:
+        return (*engineer, "no_webhook")
+    return route.url, route.key, source_bot, ""
 
 
 async def _capture_reply_fields(

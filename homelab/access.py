@@ -333,7 +333,8 @@ ACCESS_VECTOR = AccessVector(
                 "A Feedback text input is included when feedback is omitted, "
                 "unless the caller already sent three actions. "
                 "Set feedback to false to skip Feedback. "
-                "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
+                "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification. "
+                "Pass source_bot in the JSON body or as ?source_bot= so a reply can return to that sender."
             ),
             domain="Notifications",
             parameters=(
@@ -345,6 +346,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("buttons", "body", _BUTTONS),
                 _param("feedback", "body", _BOOLEAN),
                 _param("approval", "body", _BOOLEAN),
+                _param("source_bot", "body", _STRING),
             ),
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),
@@ -363,7 +365,8 @@ ACCESS_VECTOR = AccessVector(
                 "A Feedback text input is included when feedback is omitted, "
                 "unless the caller already sent three actions. "
                 "Set feedback to false to skip Feedback. "
-                "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
+                "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification. "
+                "Pass source_bot in the JSON body or as ?source_bot= so a reply can return to that sender."
             ),
             domain="Notifications",
             parameters=(
@@ -375,6 +378,7 @@ ACCESS_VECTOR = AccessVector(
                 _param("buttons", "body", _BUTTONS),
                 _param("feedback", "body", _BOOLEAN),
                 _param("approval", "body", _BOOLEAN),
+                _param("source_bot", "body", _STRING),
             ),
             errors=_documented_errors(
                 AccessError("400", "Invalid request"),

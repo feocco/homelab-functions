@@ -72,6 +72,7 @@ class HomelabFunctionsClient:
         buttons: list[dict[str, Any]] | None = None,
         feedback: bool | None = None,
         approval: bool | None = None,
+        source_bot: str | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Joe."""
 
@@ -83,6 +84,7 @@ class HomelabFunctionsClient:
             "url": url,
             "buttons": buttons,
             "approval": approval,
+            "source_bot": source_bot,
         }
         if feedback is not None:
             arguments["feedback"] = feedback
@@ -99,6 +101,7 @@ class HomelabFunctionsClient:
         buttons: list[dict[str, Any]] | None = None,
         feedback: bool | None = None,
         approval: bool | None = None,
+        source_bot: str | None = None,
     ) -> dict[str, Any]:
         """Send a mobile notification to Jess."""
 
@@ -110,6 +113,7 @@ class HomelabFunctionsClient:
             "url": url,
             "buttons": buttons,
             "approval": approval,
+            "source_bot": source_bot,
         }
         if feedback is not None:
             arguments["feedback"] = feedback
@@ -518,6 +522,7 @@ def notify_joe(
     buttons: list[dict[str, Any]] | None = None,
     feedback: bool | None = None,
     approval: bool | None = None,
+    source_bot: str | None = None,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -533,6 +538,7 @@ def notify_joe(
         buttons=buttons,
         feedback=feedback,
         approval=approval,
+        source_bot=source_bot,
     )
 
 
@@ -546,6 +552,7 @@ def notify_jess(
     buttons: list[dict[str, Any]] | None = None,
     feedback: bool | None = None,
     approval: bool | None = None,
+    source_bot: str | None = None,
     service_url: str | None = None,
     token: str | None = None,
     timeout: float = 10,
@@ -561,6 +568,7 @@ def notify_jess(
         buttons=buttons,
         feedback=feedback,
         approval=approval,
+        source_bot=source_bot,
     )
 
 

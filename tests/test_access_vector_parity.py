@@ -115,7 +115,8 @@ CONTRACTS = (
             "A Feedback text input is included when feedback is omitted, "
             "unless the caller already sent three actions. "
             "Set feedback to false to skip Feedback. "
-            "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
+            "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification. "
+            "Pass source_bot in the JSON body or as ?source_bot= so a reply can return to that sender."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -127,6 +128,7 @@ CONTRACTS = (
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
             {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN},
             {"name": "approval", "location": "body", "required": False, "schema": BOOLEAN},
+            {"name": "source_bot", "location": "body", "required": False, "schema": STRING},
         ),
         "errors": NOTIFY_ERRORS,
         "body_component": "NotificationRequest",
@@ -141,7 +143,8 @@ CONTRACTS = (
             "A Feedback text input is included when feedback is omitted, "
             "unless the caller already sent three actions. "
             "Set feedback to false to skip Feedback. "
-            "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification."
+            "Set approval to true and pass url for a sticky Approve, Open, and Feedback notification. "
+            "Pass source_bot in the JSON body or as ?source_bot= so a reply can return to that sender."
         ),
         "domain": "Notifications",
         "parameters": (
@@ -153,6 +156,7 @@ CONTRACTS = (
             {"name": "buttons", "location": "body", "required": False, "schema": BUTTONS},
             {"name": "feedback", "location": "body", "required": False, "schema": BOOLEAN},
             {"name": "approval", "location": "body", "required": False, "schema": BOOLEAN},
+            {"name": "source_bot", "location": "body", "required": False, "schema": STRING},
         ),
         "errors": NOTIFY_ERRORS,
         "body_component": "NotificationRequest",

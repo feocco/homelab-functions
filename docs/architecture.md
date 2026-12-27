@@ -238,6 +238,8 @@ A balance report names the apps that depend on the provider. Defaults are Pirate
 
 Migration 1 adds `credit_provider_state` to the existing notification ledger file on process start. A second open does not insert another `schema_migrations` row.
 
+Migration 2 adds nullable `notifications.source_bot`. Old rows stay NULL. A second open does not insert another `schema_migrations` row.
+
 ## Security model
 
 - Every protected `/v1` action requires `Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN`,

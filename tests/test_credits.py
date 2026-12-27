@@ -1143,7 +1143,7 @@ class MigrationTests(unittest.TestCase):
             ]
             fresh_db.close()
         self.assertIn("credit_provider_state", tables)
-        self.assertEqual(versions, [1])
+        self.assertEqual(versions, [1, 2])
         self.assertEqual(
             columns,
             [
@@ -1159,7 +1159,7 @@ class MigrationTests(unittest.TestCase):
                 "updated_at",
             ],
         )
-        self.assertEqual(fresh_versions, [1])
+        self.assertEqual(fresh_versions, [1, 2])
 
 
 class BillingBoundaryTests(unittest.TestCase):
