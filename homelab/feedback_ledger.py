@@ -58,6 +58,8 @@ class FeedbackLedger:
                     attempts INTEGER NOT NULL,
                     backoff_seconds REAL NOT NULL,
                     last_error TEXT NOT NULL,
+                    target TEXT,
+                    fallback_reason TEXT,
                     FOREIGN KEY(feedback_id) REFERENCES feedback(id)
                 );
 
@@ -75,6 +77,15 @@ class FeedbackLedger:
                     ON feedback_actions(feedback_id, id);
                 """
             )
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(feedback_deliveries)")
+            }
+            if "target" not in columns:
+                connection.execute("ALTER TABLE feedback_deliveries ADD COLUMN target TEXT")
+            if "fallback_reason" not in columns:
+                connection.execute(
+                    "ALTER TABLE feedback_deliveries ADD COLUMN fallback_reason TEXT"
+                )
 
     def create(self, fields: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         timestamp = utc_now()
@@ -207,7 +218,8 @@ class FeedbackLedger:
             connection.execute(
                 """
                 UPDATE feedback_deliveries
-                SET updated_at = ?, status = ?, attempts = ?, backoff_seconds = ?, last_error = ?
+                SET updated_at = ?, status = ?, attempts = ?, backoff_seconds = ?, last_error = ?,
+                    target = ?, fallback_reason = ?
                 WHERE feedback_id = ?
                 """,
                 (
@@ -216,6 +228,8 @@ class FeedbackLedger:
                     int(delivery["attempts"]),
                     float(delivery["backoff_seconds"]),
                     delivery.get("last_error") or "",
+                    delivery.get("target"),
+                    delivery.get("fallback_reason"),
                     feedback_id,
                 ),
             )
@@ -309,6 +323,8 @@ class FeedbackLedger:
                 "backoff_seconds": 0,
                 "last_error": "",
                 "updated_at": None,
+                "target": None,
+                "fallback_reason": None,
             }
         return {
             "status": row["status"],
@@ -316,6 +332,8 @@ class FeedbackLedger:
             "backoff_seconds": row["backoff_seconds"],
             "last_error": row["last_error"],
             "updated_at": row["updated_at"],
+            "target": row["target"],
+            "fallback_reason": row["fallback_reason"],
         }
 
     def _actions(self, feedback_id: int) -> list[dict[str, Any]]:

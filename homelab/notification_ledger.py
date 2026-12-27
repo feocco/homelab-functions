@@ -156,6 +156,11 @@ class NotificationLedger:
             connection.close()
 
     def _apply_migrations(self, connection: sqlite3.Connection) -> None:
+        pending_source_bot = connection.execute(
+            "SELECT version FROM schema_migrations WHERE version = 2"
+        ).fetchone()
+        if pending_source_bot is None:
+            self._backup_before_source_bot()
         connection.execute("BEGIN IMMEDIATE")
         try:
             applied = connection.execute(
@@ -182,10 +187,35 @@ class NotificationLedger:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)",
                     (utc_now(),),
                 )
+            applied_source_bot = connection.execute(
+                "SELECT version FROM schema_migrations WHERE version = 2"
+            ).fetchone()
+            if applied_source_bot is None:
+                columns = {
+                    row[1] for row in connection.execute("PRAGMA table_info(notifications)")
+                }
+                if "source_bot" not in columns:
+                    connection.execute("ALTER TABLE notifications ADD COLUMN source_bot TEXT")
+                connection.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?)",
+                    (utc_now(),),
+                )
             connection.commit()
         except Exception:
             connection.rollback()
             raise
+
+    def _backup_before_source_bot(self) -> None:
+        backup_path = Path(f"{self.path}.pre-migration-2.bak")
+        if backup_path.exists() or not Path(self.path).exists():
+            return
+        source = sqlite3.connect(self.path)
+        destination = sqlite3.connect(backup_path)
+        try:
+            source.backup(destination)
+        finally:
+            destination.close()
+            source.close()
 
     def record_sent(
         self,
@@ -200,9 +230,9 @@ class NotificationLedger:
                 """
                 INSERT INTO notifications (
                     created_at, updated_at, status, title, message, tag, group_name,
-                    url, ha_context_id, payload_json, service_data_json
+                    url, ha_context_id, payload_json, service_data_json, source_bot
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     timestamp,
@@ -216,6 +246,7 @@ class NotificationLedger:
                     ha_context_id,
                     stable_json(notification),
                     stable_json(service_data),
+                    notification.get("source_bot"),
                 ),
             )
             notification_id = int(cursor.lastrowid)
@@ -272,9 +303,9 @@ class NotificationLedger:
                 """
                 INSERT INTO notifications (
                     created_at, updated_at, status, title, message, tag, group_name,
-                    url, ha_context_id, payload_json, service_data_json
+                    url, ha_context_id, payload_json, service_data_json, source_bot
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     timestamp,
@@ -288,6 +319,7 @@ class NotificationLedger:
                     None,
                     stable_json(notification),
                     stable_json({}),
+                    notification.get("source_bot"),
                 ),
             )
             connection.commit()
@@ -305,9 +337,9 @@ class NotificationLedger:
                 """
                 INSERT INTO notifications (
                     created_at, updated_at, status, title, message, tag, group_name,
-                    url, ha_context_id, payload_json, service_data_json
+                    url, ha_context_id, payload_json, service_data_json, source_bot
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     timestamp,
@@ -321,6 +353,7 @@ class NotificationLedger:
                     None,
                     stable_json(notification),
                     stable_json({}),
+                    notification.get("source_bot"),
                 ),
             )
             return int(cursor.lastrowid)
@@ -583,6 +616,7 @@ class NotificationLedger:
             "ha_context_id": row["ha_context_id"],
             "payload": json.loads(row["payload_json"]),
             "service_data": json.loads(row["service_data_json"]),
+            "source_bot": row["source_bot"],
             "actions": actions,
         }
 
