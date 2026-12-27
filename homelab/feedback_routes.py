@@ -71,7 +71,7 @@ def _parse_routes(raw: str) -> dict[str, FeedbackRoute]:
             raise ValueError("owner is required")
         url = _optional_text(entry.get("url"))
         key = _optional_text(entry.get("key"))
-        previous_key = _optional_text(entry.get("previous_key"))
+        prior = _optional_text(entry.get("previous_key"))
         if url:
             parsed = urlsplit(url)
             if parsed.scheme != "https" or not parsed.netloc:
@@ -79,7 +79,7 @@ def _parse_routes(raw: str) -> dict[str, FeedbackRoute]:
             if not key:
                 raise ValueError("key is required when url is set")
         routes[route_id.strip()] = FeedbackRoute(
-            owner=owner.strip(), url=url, key=key, previous_key=previous_key
+            owner=owner.strip(), url=url, key=key, previous_key=prior
         )
     return routes
 
