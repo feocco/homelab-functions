@@ -7,8 +7,8 @@ description: >-
   list_feedback, get_feedback, record_feedback_action, record_workflow_report,
   list_workflow_reports, get_workflow_report, post_pr_review,
   post_status_update, send_catchup, report_credit, get_credit_status,
-  get_camera_snapshot, get_camera_image, run_vision_check, and
-  list_vision_checks.
+  get_camera_snapshot, get_camera_image, run_vision_check,
+  list_vision_checks, and house_signal.
   For Home Assistant state,
   events, and service calls, use homelab.HomeAssistantWebSocketClient.
 ---
@@ -105,6 +105,17 @@ Use `get_camera_snapshot` with a Home Assistant camera entity id to get a real s
 ## Vision checks
 
 Use `run_vision_check` with a check name from the registry, such as `check_dog_bowl`, to capture a fresh snapshot (or reuse `image_ref`) and ask Grok vision that check's question. The result has `state` (one of the check's labels, `unknown` when the target is not clearly visible), `confidence`, `target_visible`, `reason`, `image_ref`, and `checked_at`, plus `crop_ref` when the check defines a crop. A check can set `crop` (`x`, `y`, `w`, `h` as fractions of the frame, optional `padding` and `min_short_side`, default 512): the model then sees that region, padded and upscaled with Lanczos, while `image_ref` stays the full frame and the crop is saved beside it. `get_camera_image` returns a crop when given its `crop_ref`. API-triggered checks are capped at `VISION_API_CALLS_PER_HOUR` (default 30) and answer 429 past the cap. Every run is logged; `list_vision_checks` returns the registry, each check's notification policy and schedule, and recent results. The registry is the bundled `vision_checks.json` or the file at `VISION_CHECKS_PATH`. A policy may notify only Joe, and both the policy and the schedule stay off until the registry enables them.
+
+## House light signal
+
+Use `house_signal` to pulse the house Hue grouped lights. Pass `color` as `blue`, `rose`, `amber`, `green`, or `lavender`. Omit `color` to use `blue`. Pass `exclude` as `office` to use the no-office grouped light. The broker sends one CLIP v2 PUT and returns `ok`, `color`, `xy`, `group`, and `bridge_status`. Unknown `color` or `exclude` returns 400. If `HUE_SIGNAL_GROUP_NO_OFFICE` is unset, `exclude=office` returns 503 and does not use the full-house group. The process reads `HUE_BRIDGE_HOST`, `HUE_APP_KEY`, `HUE_SIGNAL_GROUP_DEFAULT`, and `HUE_SIGNAL_GROUP_NO_OFFICE`. `HUE_APP_KEY` is never logged or returned.
+
+```bash
+curl -sS -X POST "$HOMELAB_FUNCTIONS_URL/v1/house-signal" \
+  -H "Authorization: Bearer $HOMELAB_FUNCTIONS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"color":"amber","exclude":"office"}'
+```
 
 ## Pebble ring relay
 

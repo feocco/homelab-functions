@@ -86,6 +86,17 @@ from .github_pr_review import (
     normalize_private_key,
     validate_pr_review_payload,
 )
+from .hue_signal import (
+    APP_KEY_ENV,
+    BRIDGE_HOST_ENV,
+    GROUP_DEFAULT_ENV,
+    GROUP_NO_OFFICE_ENV,
+    HouseSignalRejected,
+    HouseSignaler,
+    HueBridgeError,
+    HueHttp,
+    parse_house_signal_payload,
+)
 from .home_assistant import (
     HomeAssistantConfig,
     HomeAssistantError,
@@ -182,6 +193,10 @@ class Config:
     )
     feedback_routes_path: str = DEFAULT_FEEDBACK_ROUTES_PATH
     feedback_source_bot_required: bool = False
+    hue_bridge_host: str = ""
+    hue_app_key: str = ""
+    hue_signal_group_default: str = ""
+    hue_signal_group_no_office: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -260,6 +275,10 @@ class Config:
             feedback_source_bot_required=env_bool(
                 FEEDBACK_SOURCE_BOT_REQUIRED_ENV, default=False
             ),
+            hue_bridge_host=os.environ.get(BRIDGE_HOST_ENV, "").strip(),
+            hue_app_key=os.environ.get(APP_KEY_ENV, "").strip(),
+            hue_signal_group_default=os.environ.get(GROUP_DEFAULT_ENV, "").strip(),
+            hue_signal_group_no_office=os.environ.get(GROUP_NO_OFFICE_ENV, "").strip(),
         )
 
 
@@ -635,6 +654,7 @@ CREDIT_LOCKS_KEY = web.AppKey("credit_locks", dict)
 PEBBLE_FORWARDER_KEY = web.AppKey("pebble_forwarder", object)
 PEBBLE_TRANSCRIBER_KEY = web.AppKey("pebble_transcriber", object)
 GITHUB_REVIEWER_KEY = web.AppKey("github_reviewer", PullRequestReviewPoster)
+HOUSE_SIGNALER_KEY = web.AppKey("house_signaler", HouseSignaler)
 
 
 def _bearer_protected(handler):
@@ -720,6 +740,7 @@ def _register_protected_routes(app: web.Application) -> None:
         "get_camera_image": get_camera_image,
         "run_vision_check": run_vision_check,
         "list_vision_checks": list_vision_checks,
+        "house_signal": house_signal,
     }
     declared = {operation.operation_id for operation in ACCESS_VECTOR}
     registered = set(handlers)
@@ -751,6 +772,7 @@ def create_app(
     github_reviewer: Any | None = None,
     catchup_speech: Any | None = None,
     vision_service: VisionService | None = None,
+    hue_http: HueHttp | None = None,
 ) -> web.Application:
     pebble_settings = PebbleSettings.from_config(config)
     install_secret_redaction(
@@ -763,6 +785,7 @@ def create_app(
         config.ha_long_lived_token,
         config.second_eye_app_private_key,
         normalize_private_key(config.second_eye_app_private_key),
+        config.hue_app_key,
     )
     prepare_pebble_storage(config.pebble_ledger_path)
     app = web.Application(middlewares=[feedback_cors_middleware])
@@ -840,6 +863,7 @@ def create_app(
         app[PEBBLE_TRANSCRIBER_KEY] = pebble_transcriber
     if github_reviewer is not None:
         app[GITHUB_REVIEWER_KEY] = github_reviewer
+    app[HOUSE_SIGNALER_KEY] = HouseSignaler.from_config(config, http=hue_http)
     _register_public_routes(app)
     _register_protected_routes(app)
     _register_http_only_routes(app)
@@ -1822,6 +1846,29 @@ async def post_pr_review(request: web.Request) -> web.Response:
     except ReviewRejected as exc:
         return error_response(exc.status, exc.code, str(exc), detail=exc.field)
     except GitHubAPIError as exc:
+        return error_response(exc.status, exc.code, str(exc))
+    return web.json_response(result)
+
+
+async def house_signal(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+        color, exclude = parse_house_signal_payload(payload)
+    except HouseSignalRejected as exc:
+        return error_response(exc.status, exc.code, str(exc), detail=exc.field)
+    except ValueError:
+        return error_response(
+            HTTPStatus.BAD_REQUEST,
+            "invalid_request",
+            "Request body must be a JSON object",
+        )
+
+    signaler = request.app[HOUSE_SIGNALER_KEY]
+    try:
+        result = await signaler.signal(color, exclude)
+    except HouseSignalRejected as exc:
+        return error_response(exc.status, exc.code, str(exc), detail=exc.field)
+    except HueBridgeError as exc:
         return error_response(exc.status, exc.code, str(exc))
     return web.json_response(result)
 

@@ -2,8 +2,8 @@
 
 A typed-action RPC broker for operations shared across the homelab: mobile
 notifications and their replies, feedback, the generated service catalog,
-workflow reports, API credit state, spoken catch-up, and pull-request reviews
-posted under a GitHub App identity.
+workflow reports, API credit state, spoken catch-up, pull-request reviews
+posted under a GitHub App identity, and a Hue house-light signal.
 
 Callers share one contract instead of reimplementing notify, approval, or
 catalog access. The broker is not a generic Home Assistant proxy.

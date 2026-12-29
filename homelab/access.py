@@ -43,6 +43,10 @@ _CREDIT_KIND: dict[str, Any] = {
     "type": "string",
     "enum": ["error", "success", "balance"],
 }
+_HOUSE_SIGNAL_COLOR: dict[str, Any] = {
+    "type": "string",
+    "enum": ["blue", "rose", "amber", "green", "lavender"],
+}
 _BUTTONS: dict[str, Any] = {
     "type": "array",
     "maxItems": 3,
@@ -741,6 +745,31 @@ ACCESS_VECTOR = AccessVector(
             domain="Cameras",
             parameters=(_param("limit", "query", _INTEGER, default=20),),
             errors=_documented_errors(AccessError("400", "Invalid request")),
+        ),
+        AccessOperation(
+            operation_id="house_signal",
+            method="POST",
+            path="/v1/house-signal",
+            summary="Signal house lights with one Hue grouped-light pulse",
+            description=(
+                "Send one Hue CLIP v2 grouped-light signaling PUT. color is a static "
+                "palette name and defaults to blue. exclude=office uses the no-office "
+                "grouped light and never falls back to the full house. Unknown color or "
+                "exclude returns 400. Missing Hue configuration returns 503. The Hue "
+                "application key is never returned."
+            ),
+            domain="House signal",
+            parameters=(
+                _param("color", "body", _HOUSE_SIGNAL_COLOR, default="blue"),
+                _param("exclude", "body", _STRING),
+            ),
+            errors=_documented_errors(
+                AccessError("400", "Invalid request"),
+                AccessError("502", "Hue bridge rejected the signal request"),
+                AccessError("503", "Hue bridge is not configured"),
+                AccessError("504", "Timed out calling Hue bridge"),
+            ),
+            body_component="HouseSignalRequest",
         ),
     )
 )
