@@ -55,10 +55,6 @@ REVIEW_COMMENTS = {
 }
 CREDIT_PROVIDER = {"type": "string", "enum": ["xai", "x", "openai", "cursor"]}
 CREDIT_KIND = {"type": "string", "enum": ["error", "success", "balance"]}
-HOUSE_SIGNAL_COLOR = {
-    "type": "string",
-    "enum": ["blue", "rose", "amber", "green", "lavender"],
-}
 BUTTONS = {
     "type": "array",
     "maxItems": 3,
@@ -513,34 +509,6 @@ CONTRACTS = (
         "parameters": ({"name": "limit", "location": "query", "required": False, "schema": INTEGER, "default": 20},),
         "errors": (INVALID_REQUEST, UNAUTHORIZED),
     },
-    {
-        "operation_id": "house_signal",
-        "method": "POST",
-        "path": "/v1/house-signal",
-        "summary": "Signal house lights with one Hue grouped-light pulse",
-        "description": (
-            "Send one Hue CLIP v2 grouped-light signaling PUT that holds one "
-            "palette color, then lets the bridge restore each light. color is a "
-            "static palette name and defaults to blue. exclude=office uses the "
-            "no-office grouped light and never falls back to the full house. "
-            "Unknown color or exclude returns 400. Missing Hue configuration "
-            "returns 503. A call that arrives during an active signal waits "
-            "until that signal ends. The Hue application key is never returned."
-        ),
-        "domain": "House signal",
-        "parameters": (
-            {"name": "color", "location": "body", "required": False, "schema": HOUSE_SIGNAL_COLOR, "default": "blue"},
-            {"name": "exclude", "location": "body", "required": False, "schema": STRING},
-        ),
-        "errors": (
-            INVALID_REQUEST,
-            UNAUTHORIZED,
-            {"status": "502", "description": "Hue bridge rejected the signal request"},
-            {"status": "503", "description": "Hue bridge is not configured"},
-            {"status": "504", "description": "Timed out calling Hue bridge"},
-        ),
-        "body_component": "HouseSignalRequest",
-    },
 )
 
 EXPECTED_IDS = (
@@ -566,7 +534,6 @@ EXPECTED_IDS = (
     "get_camera_image",
     "run_vision_check",
     "list_vision_checks",
-    "house_signal",
 )
 EXPECTED_ROUTES = (
     ("POST", "/v1/notify/joe"),
@@ -591,7 +558,6 @@ EXPECTED_ROUTES = (
     ("GET", "/v1/cameras/images/{image_ref}"),
     ("POST", "/v1/vision/checks/run"),
     ("GET", "/v1/vision/checks"),
-    ("POST", "/v1/house-signal"),
     ("POST", "/v1/pebble"),
 )
 
@@ -609,7 +575,6 @@ PUBLIC_EXPORTS = [
     "get_service_catalog",
     "get_smoke_signal_targets",
     "get_workflow_report",
-    "house_signal",
     "list_feedback",
     "list_notifications",
     "list_vision_checks",
@@ -1442,19 +1407,6 @@ class ClientHelperTests(unittest.TestCase):
                 "/v1/vision/checks",
                 {"limit": ["5"]},
                 None,
-            ),
-            (
-                lambda: homelab.house_signal(
-                    "amber",
-                    exclude="office",
-                    service_url=base,
-                    token=token,
-                ),
-                {"marker": "house_signal"},
-                "POST",
-                "/v1/house-signal",
-                {},
-                {"color": "amber", "exclude": "office"},
             ),
         ]
         seen = set()

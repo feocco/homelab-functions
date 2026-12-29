@@ -18,7 +18,7 @@ that are easy to get wrong. Per-operation reference is generated (`GET /docs`,
 | Who calls what, and their ledger labels | `CONSUMERS` in `homelab/consumers.py` |
 | Append-only notification ledger | `homelab/notification_ledger.py`, `feedback_ledger.py`; notification actions via `action_recorder.py` and `notification_actions.py` |
 | HA notify services | `homelab/home_assistant.py` |
-| Credits, catch-up, PR reviews, Pebble, Hue house signal | `credits.py`, `catchup.py`, `github_pr_review.py`, `pebble.py`, `pebble_archive.py`, and `hue_signal.py` |
+| Credits, catch-up, PR reviews, Pebble | `credits.py`, `catchup.py`, `github_pr_review.py`, `pebble.py`, and `pebble_archive.py` |
 
 ## Repo-specific decisions
 
@@ -170,12 +170,6 @@ payload fields never set it. Logs use `event_log_id`, never raw event ids.
   `HOMELAB_FUNCTIONS__` prefix if those secrets are added later. Do not read
   the prefixed names here. Do not log the key or tokens. A missing app id or
   private key returns 503 `second_eye_app_not_configured`.
-- `POST /v1/house-signal` (`house_signal`) sends one Hue CLIP v2 grouped-light
-  signaling PUT. The process reads `HUE_BRIDGE_HOST`, `HUE_APP_KEY`,
-  `HUE_SIGNAL_GROUP_DEFAULT`, and `HUE_SIGNAL_GROUP_NO_OFFICE`. Do not read a
-  `HOMELAB_FUNCTIONS__` prefix. Do not log `HUE_APP_KEY` or return it. TLS
-  verification is skipped only for the configured Hue bridge host.
-  `exclude=office` must not fall back to `HUE_SIGNAL_GROUP_DEFAULT`.
 - Do not add generic Home Assistant state, event, or service-call
  operations to the registry. Use `homelab.HomeAssistantWebSocketClient`
  for that work.
