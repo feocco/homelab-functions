@@ -519,11 +519,13 @@ CONTRACTS = (
         "path": "/v1/house-signal",
         "summary": "Signal house lights with one Hue grouped-light pulse",
         "description": (
-            "Send one Hue CLIP v2 grouped-light signaling PUT. color is a static "
-            "palette name and defaults to blue. exclude=office uses the no-office "
-            "grouped light and never falls back to the full house. Unknown color or "
-            "exclude returns 400. Missing Hue configuration returns 503. The Hue "
-            "application key is never returned."
+            "Send one Hue CLIP v2 grouped-light signaling PUT that holds one "
+            "palette color, then lets the bridge restore each light. color is a "
+            "static palette name and defaults to blue. exclude=office uses the "
+            "no-office grouped light and never falls back to the full house. "
+            "Unknown color or exclude returns 400. Missing Hue configuration "
+            "returns 503. A call that arrives during an active signal waits "
+            "until that signal ends. The Hue application key is never returned."
         ),
         "domain": "House signal",
         "parameters": (

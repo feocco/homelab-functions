@@ -1,13 +1,15 @@
 """Signal house lights through one Hue CLIP v2 grouped-light PUT.
 
 The broker looks up a static xy palette, picks a configured grouped-light id,
-and sends one alternating signal. The Hue application key stays in process
-config and is never written to logs or responses. TLS verification is skipped
-only for the configured Hue bridge host, which presents a self-signed cert.
+and sends one signaling PUT that holds that color. The Hue application key
+stays in process config and is never written to logs or responses. TLS
+verification is skipped only for the configured Hue bridge host, which
+presents a self-signed cert.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -25,7 +27,6 @@ GROUP_DEFAULT_ENV = "HUE_SIGNAL_GROUP_DEFAULT"
 GROUP_NO_OFFICE_ENV = "HUE_SIGNAL_GROUP_NO_OFFICE"
 
 DEFAULT_COLOR = "blue"
-SIGNAL_FROM_XY = (0.4578, 0.4101)
 SIGNAL_DURATION_MS = 1000
 EXCLUDE_OFFICE = "office"
 
@@ -133,16 +134,13 @@ def palette_xy(color: str) -> tuple[float, float]:
 
 
 def signaling_payload(xy: tuple[float, float]) -> dict[str, Any]:
-    from_x, from_y = SIGNAL_FROM_XY
-    to_x, to_y = xy
+    x, y = xy
+    color = {"xy": {"x": x, "y": y}}
     return {
         "signaling": {
             "signal": "alternating",
             "duration": SIGNAL_DURATION_MS,
-            "colors": [
-                {"xy": {"x": from_x, "y": from_y}},
-                {"xy": {"x": to_x, "y": to_y}},
-            ],
+            "colors": [color, {"xy": {"x": x, "y": y}}],
         }
     }
 
@@ -287,6 +285,8 @@ class HouseSignaler:
     ) -> None:
         self.settings = settings
         self.http = http or AiohttpHueHttp(settings.timeout_seconds)
+        self._gate = asyncio.Lock()
+        self._active_until = 0.0
 
     @classmethod
     def from_config(cls, config: Any, *, http: HueHttp | None = None) -> HouseSignaler:
@@ -309,11 +309,19 @@ class HouseSignaler:
             "hue-application-key": self.settings.app_key,
             "Content-Type": "application/json",
         }
-        response = await self.http.put_json(url, headers=headers, json_body=signaling_payload(xy))
-        if response.status >= 400:
-            raise HueBridgeError(
-                bridge_error_text(response.body_text, app_key=self.settings.app_key)
+        async with self._gate:
+            loop = asyncio.get_running_loop()
+            wait = self._active_until - loop.time()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            response = await self.http.put_json(
+                url, headers=headers, json_body=signaling_payload(xy)
             )
+            if response.status >= 400:
+                raise HueBridgeError(
+                    bridge_error_text(response.body_text, app_key=self.settings.app_key)
+                )
+            self._active_until = loop.time() + (SIGNAL_DURATION_MS / 1000)
         LOGGER.info(
             "house signal color=%s group=%s bridge_status=%s", color, group, response.status
         )
