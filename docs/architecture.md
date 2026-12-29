@@ -228,18 +228,6 @@ The GitHub App itself is installed later. This repository only adds the broker
 endpoint, the client method, and the MCP tool. Secrets are not declared in
 homelab-config in this change.
 
-## House light signal
-
-`house_signal` sends one Hue CLIP v2 grouped-light signaling PUT. The process
-reads `HUE_BRIDGE_HOST`, `HUE_APP_KEY`, `HUE_SIGNAL_GROUP_DEFAULT`, and
-`HUE_SIGNAL_GROUP_NO_OFFICE`. `color` selects a static xy pair and defaults to
-`blue`. `exclude=office` uses the no-office group; a missing no-office group
-returns 503 and does not fall back to the default group. The application key
-is never logged or returned. TLS verification is skipped only for the
-configured Hue bridge host, which uses a self-signed certificate. Call-site
-examples, including curl, live on `GET /docs` and in
-`skills/homelab-functions/SKILL.md`.
-
 ## Credit alerts
 
 The broker sends the push itself through the Home Assistant notify client. `dry_run` on `report_credit` classifies against the stored snapshot and returns the rendered push and the Home Assistant payload without sending it or writing the ledger. `report_credit` records an error, a success, or a balance for xAI, X, OpenAI, or Cursor. `pirate-radio` and a future `homelab-monitor` exporter call it with the service token. `get_credit_status` returns the stored state. Pebble STT failures are classified on the same path. Nothing in this feature calls a billing API.

@@ -65,10 +65,6 @@ DOMAIN_SUMMARIES = {
         "Capture real still images from Home Assistant cameras, including WebRTC-only Nest "
         "cameras, and run named Grok vision checks on them."
     ),
-    "House signal": (
-        "Pulse the configured Hue grouped lights with one CLIP v2 signaling request. "
-        "The Hue application key stays on the server."
-    ),
 }
 
 EXAMPLE_VALUES: Mapping[str, Any] = {
@@ -117,8 +113,6 @@ EXAMPLE_VALUES: Mapping[str, Any] = {
     "include_image": False,
     "image_ref": "front_door-20261214T120000Z-0a1b2c3d",
     "name": "check_dog_bowl",
-    "color": "blue",
-    "exclude": "office",
 }
 _FALLBACK_BY_TYPE: Mapping[str, Any] = {
     "string": "example",
@@ -817,10 +811,6 @@ def _main() -> str:
       <tr>{_cell("Variable", _code("PEBBLE_RING_TOKENS"))}{_cell("Default", "None.")}{_cell("Notes", "More rings as comma-separated " + _code("ring_id=token") + " pairs. Secret. Never logged.")}</tr>
       <tr>{_cell("Variable", _code("PEBBLE_AUDIO_DIR"))}{_cell("Default", _code("/app/data/pebble-audio"))}{_cell("Notes", "Permanent per-ring audio archive with JSON sidecars. No TTL.")}</tr>
       <tr>{_cell("Variable", _code("CREDIT_AFFECTED_APPS"))}{_cell("Default", "xAI: Pirate Radio, Pebble, Home Assistant. X: Pirate Radio. OpenAI: Home Assistant. Cursor: Pirate Radio.")}{_cell("Notes", "Optional JSON object. A key replaces that provider's app list on balance pushes. The reporting service stays in the ledger.")}</tr>
-      <tr>{_cell("Variable", _code("HUE_BRIDGE_HOST"))}{_cell("Default", "None.")}{_cell("Notes", "Hue bridge host for " + _code("house_signal") + ". The process PUTs to https://{host}/clip/v2/resource/grouped_light/{id}. TLS verification is skipped for this host only.")}</tr>
-      <tr>{_cell("Variable", _code("HUE_APP_KEY"))}{_cell("Default", "None.")}{_cell("Notes", "Hue application key sent as hue-application-key. Secret. Never logged or returned.")}</tr>
-      <tr>{_cell("Variable", _code("HUE_SIGNAL_GROUP_DEFAULT"))}{_cell("Default", "None.")}{_cell("Notes", "Grouped-light id used when exclude is omitted.")}</tr>
-      <tr>{_cell("Variable", _code("HUE_SIGNAL_GROUP_NO_OFFICE"))}{_cell("Default", "None.")}{_cell("Notes", "Grouped-light id used when exclude=office. Missing value returns 503 and does not use the default group.")}</tr>
     </tbody>
   </table></div>
   <p>The Cursor plugin starts the MCP server with this <code>mcp.json</code> entry:</p>
