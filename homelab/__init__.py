@@ -24,6 +24,7 @@ _EXPORTS = {
     "get_service_catalog": ("homelab.client", "get_service_catalog"),
     "get_smoke_signal_targets": ("homelab.client", "get_smoke_signal_targets"),
     "get_workflow_report": ("homelab.client", "get_workflow_report"),
+    "house_signal": ("homelab.client", "house_signal"),
     "list_feedback": ("homelab.client", "list_feedback"),
     "list_notifications": ("homelab.client", "list_notifications"),
     "list_vision_checks": ("homelab.client", "list_vision_checks"),

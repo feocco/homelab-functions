@@ -382,6 +382,15 @@ class HomelabFunctionsClient:
 
         return self.call("list_vision_checks", {"limit": limit})
 
+    def house_signal(
+        self,
+        color: str = "blue",
+        exclude: str | None = None,
+    ) -> dict[str, Any]:
+        """Signal house lights with one Hue grouped-light pulse."""
+
+        return self.call("house_signal", {"color": color, "exclude": exclude})
+
     def call(self, operation_id: str, arguments: Mapping[str, Any] | None = None) -> Any:
 
         """Call one registry operation by id.
@@ -892,6 +901,21 @@ def list_vision_checks(
     """List vision checks with their policies and the most recent results."""
 
     return HomelabFunctionsClient(service_url, token, timeout).list_vision_checks(limit=limit)
+
+
+def house_signal(
+    color: str = "blue",
+    exclude: str | None = None,
+    *,
+    service_url: str | None = None,
+    token: str | None = None,
+    timeout: float = 10,
+) -> dict[str, Any]:
+    """Signal house lights with one Hue grouped-light pulse."""
+
+    return HomelabFunctionsClient(service_url, token, timeout).house_signal(
+        color, exclude=exclude
+    )
 
 
 def _parse_error_payload(body: str) -> dict[str, str]:
