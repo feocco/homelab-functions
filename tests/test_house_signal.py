@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import unittest
@@ -11,6 +12,7 @@ from aiohttp.test_utils import AioHTTPTestCase
 from homelab.hue_signal import (
     DEFAULT_COLOR,
     PALETTE,
+    SIGNAL_DURATION_MS,
     HouseSignaler,
     HouseSignalRejected,
     HouseSignalSettings,
@@ -118,7 +120,7 @@ class PaletteAndValidationTests(unittest.TestCase):
         self.assertEqual(caught.exception.status, 400)
         self.assertEqual(caught.exception.field, "exclude")
 
-    def test_payload_shape_is_alternating_xy_pairs(self) -> None:
+    def test_payload_shape_is_one_static_signal_color(self) -> None:
         payload = signaling_payload((0.4921, 0.4506))
         self.assertEqual(
             payload,
@@ -127,12 +129,15 @@ class PaletteAndValidationTests(unittest.TestCase):
                     "signal": "alternating",
                     "duration": 1000,
                     "colors": [
-                        {"xy": {"x": 0.4578, "y": 0.4101}},
+                        {"xy": {"x": 0.4921, "y": 0.4506}},
                         {"xy": {"x": 0.4921, "y": 0.4506}},
                     ],
                 }
             },
         )
+        colors = payload["signaling"]["colors"]
+        self.assertEqual(colors[0], colors[1])
+        self.assertNotEqual(colors[0]["xy"], {"x": 0.4578, "y": 0.4101})
 
 
 class SignalerTests(unittest.IsolatedAsyncioTestCase):
@@ -186,6 +191,24 @@ class SignalerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.status, 502)
         self.assertIn("unauthorized", str(caught.exception))
         self.assertNotIn(APP_KEY, str(caught.exception))
+
+    async def test_overlapping_signal_waits_for_the_active_duration(self) -> None:
+        http = FakeHueHttp()
+        signaler = HouseSignaler(settings(), http=http)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await signaler.signal("blue", None)
+        second = asyncio.create_task(signaler.signal("amber", None))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(http.calls), 1)
+        self.assertFalse(second.done())
+        result = await second
+        elapsed = loop.time() - started
+        self.assertEqual(len(http.calls), 2)
+        self.assertGreaterEqual(elapsed, SIGNAL_DURATION_MS / 1000)
+        self.assertEqual(http.calls[0]["json"], signaling_payload(PALETTE["blue"]))
+        self.assertEqual(http.calls[1]["json"], signaling_payload(PALETTE["amber"]))
+        self.assertEqual(result["color"], "amber")
 
 
 class RouteTests(AioHTTPTestCase):
